@@ -1,7 +1,6 @@
 /target/
 /dist/
 /.vscode/
-/.ruff_cache/
 .DS_Store
 Icon?
 # Secrets and server data never belong in the source repository.
@@ -13,8 +12,3 @@ webhook
 .env
 /bedrock-server/
 /backups/
-/.player-notify/
-/discord-control/config.json
-/discord-control/.venv/
-__pycache__/
-*.pyc

@@ -1,46 +1,23 @@
-# bdsctl
+# BDS workspace
 
-Linux上のMinecraft Bedrock Dedicated Serverを、少ない常駐処理で管理するRust製プログラムです。対象は1台・1ワールド、systemd、cgroup v2、NetherNetのTCP受付を備えたBDSです。
+Minecraft Bedrock Dedicated Serverの軽量な管理プログラムと、その開発・配布ツールです。
 
-## 動作
+| 正本 | 担当 |
+| --- | --- |
+| [`bdsctl/`](bdsctl/README.md) | サーバー用Rustプログラム・設定例・OS連携の配置物・運用文書 |
+| [`xtask/`](xtask/README.md) | 開発PC・CI用のRustツール、受入試験と試験用adapter |
 
-- **監督**：BDSを子プロセスとして起動し、ログ・コンソール操作・停止要求・終了通知を待ちます。起動完了後の定期的な正常性確認は行いません。
-- **バックアップ**：毎朝04:30（日本時間）にゲーム内予告 → 正常停止 → スナップショット作成 → 元の稼働状態へ復帰します。
-- **更新**：毎時00分を基準に最大5分ずらして新版を確認します。新版があれば取得・予告・正常停止・バックアップ・適用・起動確認まで実行し、失敗時は変更前へ戻します。
-- **Discord**：署名付きHTTP要求で`/restart`と`/reboot`を受け付けます。許可ユーザー・ロールと本人の確認を必要とし、入退室・起動・停止・異常を通知します。
-
-手動停止中のMinecraftは定期処理で勝手に起動しません。バックアップはVPS内に保存し、日次14回と手動・更新前14回を別枠で保持します。保護済み世代は自動削除しません。既定値の正本は`Config::default()`で、全項目は`bdsctl --default-config`から確認できます。
-
-## 日常の操作
+ローカルの実行ツールは`cargo xtask`へ集約します。Pythonやローカル用シェルスクリプトを併設しません。サーバーへ配布するのは`bdsctl`と設定用の配置物だけで、xtask・ソース・コンパイラーは常設しません。
 
 ```sh
-sudo bdsctl status
-sudo bdsctl console 'list'
-sudo bdsctl restart
-sudo bdsctl backup
-sudo bdsctl snapshots
-sudo bdsctl maintenance-begin
-# 正常停止後にワールド・設定・アドオンを編集
-sudo bdsctl maintenance-end
+cargo xtask check
+cargo xtask stage root@192.0.2.10
+# 停止の案内を済ませてから
+cargo xtask deploy root@192.0.2.10 BUNDLE_DIR COMMIT
 ```
 
-`status`の成功は情報取得の成功です。実際のクライアントから接続できることは、Minecraftで確認してください。コンソールの実行結果はMinecraftのログへ出ます。
+通常の`cargo build`は`bdsctl`をビルドします。workspace全体の検査は`cargo xtask check`を使います。[設計](bdsctl/docs/design.md)にmoduleの責務と守る条件をまとめています。
 
-## 読む場所
+ワールド、秘密情報、個別の作業記録、一時生成物をGitへ保存しません。履歴はGit、採用版の配布物と検証結果はGitHub Actions・Releaseで管理します。
 
-| 目的 | 文書 |
-| --- | --- |
-| 新規設置・管理プログラムの更新 | [配布・設置](docs/deployment.md) |
-| 保守・復元・Discord設定・障害対応 | [運用](docs/operations.md) |
-| moduleの責務と守る条件 | [設計](docs/design.md) |
-| 開発時とCIの検証 | [検証](docs/testing.md) |
-| 通信元の拒否 | [IPBAN](docs/firewall.md) |
-| 通信元IPの履歴と手動照合 | [IP履歴](docs/ip-history.md) |
-
-設定は本番の`/etc/bds/config.toml`、Webhook URLは`/etc/bds/webhook`へ置きます。[設定例](bds.toml.example)のID・公開鍵や文書のホスト名はダミーです。Gitへワールド・秘密情報・個別の作業記録を置きません。
-
-本番には検証済みバイナリだけを設置し、ソース・コンパイラー・Gitチェックアウトを置きません。履歴はGit、配布物と検証結果はGitHub Actions・Releaseで管理します。
-
-## ライセンス
-
-コードと文書は[MIT License](LICENSE)です。Minecraft本体と依存ライブラリは、それぞれの提供元の条件に従います。
+コードと文書は[MIT License](LICENSE)です。
