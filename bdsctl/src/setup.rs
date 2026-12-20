@@ -2,6 +2,63 @@
 use crate::{config::Config, util};
 use anyhow::{Result, ensure};
 use std::{collections::BTreeMap, fs, path::Path};
+// One catalog drives generated definitions, status reporting and deployment guards.
+const DISCORD_RECEIVER: &str = "bds-discord.service";
+struct ScheduledJob {
+    name: &'static str,
+    command: &'static str,
+    timer_definition: &'static str,
+}
+impl ScheduledJob {
+    fn service(&self) -> String {
+        format!("{}.service", self.name)
+    }
+    fn timer(&self) -> String {
+        format!("{}.timer", self.name)
+    }
+}
+const SCHEDULED_JOBS: &[ScheduledJob] = &[
+    ScheduledJob {
+        name: "bds-daily",
+        command: "daily",
+        timer_definition: r#"[Unit]
+Description=Daily offline BDS backup
+[Timer]
+OnCalendar=*-*-* 04:30:00 Asia/Tokyo
+AccuracySec=1s
+Persistent=false
+[Install]
+WantedBy=timers.target
+"#,
+    },
+    ScheduledJob {
+        name: "bds-update",
+        command: "auto-update",
+        timer_definition: r#"[Unit]
+Description=Check and install BDS updates hourly
+[Timer]
+OnCalendar=*-*-* *:00:00 Asia/Tokyo
+RandomizedDelaySec=5m
+AccuracySec=1s
+Persistent=true
+[Install]
+WantedBy=timers.target
+"#,
+    },
+];
+pub(crate) fn job_units() -> impl Iterator<Item = String> {
+    SCHEDULED_JOBS.iter().map(ScheduledJob::service).chain(
+        crate::discord::Action::ALL
+            .iter()
+            .map(|action| action.unit()),
+    )
+}
+pub(crate) fn timer_units() -> impl Iterator<Item = String> {
+    SCHEDULED_JOBS.iter().map(ScheduledJob::timer)
+}
+pub(crate) fn background_units() -> impl Iterator<Item = String> {
+    timer_units().chain(std::iter::once(DISCORD_RECEIVER.to_owned()))
+}
 fn quote(p: &Path) -> String {
     format!("\"{}\"", p.display())
 }
@@ -84,9 +141,9 @@ WantedBy=multi-user.target
             quote(&c.paths.diagnostics)
         ),
     );
-    for (name, command) in [("bds-daily", "daily"), ("bds-update", "auto-update")]
-        .into_iter()
-        .map(|(name, command)| (format!("{name}.service"), command.to_string()))
+    for (name, command) in SCHEDULED_JOBS
+        .iter()
+        .map(|job| (job.service(), job.command.to_owned()))
         .chain(
             crate::discord::Action::ALL
                 .iter()
@@ -117,35 +174,11 @@ UMask=0077
             ),
         );
     }
+    for job in SCHEDULED_JOBS {
+        out.insert(job.timer(), job.timer_definition.into());
+    }
     out.insert(
-        "bds-daily.timer".into(),
-        r#"[Unit]
-Description=Daily offline BDS backup
-[Timer]
-OnCalendar=*-*-* 04:30:00 Asia/Tokyo
-AccuracySec=1s
-Persistent=false
-[Install]
-WantedBy=timers.target
-"#
-        .into(),
-    );
-    out.insert(
-        "bds-update.timer".into(),
-        r#"[Unit]
-Description=Check and install BDS updates hourly
-[Timer]
-OnCalendar=*-*-* *:00:00 Asia/Tokyo
-RandomizedDelaySec=5m
-AccuracySec=1s
-Persistent=true
-[Install]
-WantedBy=timers.target
-"#
-        .into(),
-    );
-    out.insert(
-        "bds-discord.service".into(),
+        DISCORD_RECEIVER.into(),
         format!(
             r#"[Unit]
 Description=BDS Discord HTTP interactions

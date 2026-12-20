@@ -190,20 +190,10 @@ fn stopped(machine: &impl Machine, unit: &str) -> Result<()> {
     Ok(())
 }
 fn service_names(config: &Config) -> Vec<String> {
-    let mut names = vec![
-        config.server.unit.clone(),
-        "bds-discord.service".into(),
-        "bds-daily.service".into(),
-        "bds-update.service".into(),
-        "bds-daily.timer".into(),
-        "bds-update.timer".into(),
-    ];
-    names.extend(
-        crate::discord::Action::ALL
-            .iter()
-            .map(|action| action.unit()),
-    );
-    names
+    std::iter::once(config.server.unit.clone())
+        .chain(crate::setup::job_units())
+        .chain(crate::setup::background_units())
+        .collect()
 }
 
 /// File replacements and rollback share one plan, computed before the first write.
@@ -356,20 +346,12 @@ fn upgrade_with(
         "前回の配布記録があります。復旧手順を確認してください"
     );
     let plan = Plan::new(bundle, config, layout, machine)?;
-    let jobs = ["bds-daily.service", "bds-update.service"]
-        .map(str::to_owned)
-        .into_iter()
-        .chain(
-            crate::discord::Action::ALL
-                .iter()
-                .map(|action| action.unit()),
-        );
-    for unit in jobs {
+    for unit in crate::setup::job_units() {
         stopped(machine, &unit)?;
     }
     let mut services = BTreeMap::new();
-    for unit in ["bds-daily.timer", "bds-update.timer", "bds-discord.service"] {
-        let state = prop(machine, unit, "ActiveState")?;
+    for unit in crate::setup::background_units() {
+        let state = prop(machine, &unit, "ActiveState")?;
         ensure!(
             matches!(state.as_str(), "active" | "inactive" | "failed"),
             "{unit}は起動・停止の途中です"
@@ -390,15 +372,11 @@ fn upgrade_with(
     DEPLOYMENT.save(config, &record)?;
     machine.checkpoint()?;
     machine.begin(config)?;
-    machine.output(
-        "systemctl",
-        &[
-            "stop",
-            "bds-daily.timer",
-            "bds-update.timer",
-            "bds-discord.service",
-        ],
-    )?;
+    let background: Vec<_> = crate::setup::background_units().collect();
+    let stop: Vec<_> = std::iter::once("stop")
+        .chain(background.iter().map(String::as_str))
+        .collect();
+    machine.output("systemctl", &stop)?;
     record.phase = "installing".into();
     DEPLOYMENT.save(config, &record)?;
     for unit in service_names(config) {

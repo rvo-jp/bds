@@ -153,17 +153,7 @@ pub fn status(c: &Config) -> Result<()> {
     } else {
         println!("保守: 解除済み");
     }
-    let jobs = [
-        "bds-daily.service".to_string(),
-        "bds-update.service".to_string(),
-    ]
-    .into_iter()
-    .chain(
-        crate::discord::Action::ALL
-            .iter()
-            .map(|action| action.unit()),
-    );
-    for unit in jobs {
+    for unit in crate::setup::job_units() {
         let v = util::prop(&unit, "ActiveState")?;
         if !matches!(v.as_str(), "inactive" | "") {
             println!("実行中: {unit} ({v})");
@@ -204,9 +194,9 @@ pub fn status(c: &Config) -> Result<()> {
             println!("{label}: {}", r.id);
         }
     }
-    for unit in ["bds-daily.timer", "bds-update.timer"] {
-        let state = util::prop(unit, "ActiveState")?;
-        let next = util::prop(unit, "NextElapseUSecRealtime")?;
+    for unit in crate::setup::timer_units() {
+        let state = util::prop(&unit, "ActiveState")?;
+        let next = util::prop(&unit, "NextElapseUSecRealtime")?;
         println!("次回 {unit}: {next} ({state})");
     }
     println!(
