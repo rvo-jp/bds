@@ -108,7 +108,6 @@ pub struct Fixture {
     pub unit: String,
     pub receiver: String,
     pub uid: u32,
-    pub gid: u32,
     pub helpers: PathBuf,
     pub units: Vec<String>,
     pub checks: Vec<String>,
@@ -175,7 +174,6 @@ impl Fixture {
             unit,
             receiver,
             uid: 0,
-            gid: 0,
             helpers,
             units: Vec::new(),
             checks: Vec::new(),
@@ -192,7 +190,6 @@ impl Fixture {
         ))?;
         f.user_created = true;
         f.uid = command::run(cmd!("id", "-u", &f.user))?.parse()?;
-        f.gid = command::run(cmd!("id", "-g", &f.user))?.parse()?;
         for path in [
             &f.config.paths.store,
             &f.config.paths.releases,

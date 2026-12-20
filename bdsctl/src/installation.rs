@@ -408,8 +408,8 @@ fn upgrade_with(
     }
     machine.checkpoint()?;
     machine.end(config)?;
-    machine.status(config)?;
     DEPLOYMENT.remove(config)?;
+    machine.status(config)?;
     println!(
         "更新完了。元の稼働状態と有効化設定を維持しました。Minecraftから接続を確認してください。"
     );

@@ -80,8 +80,11 @@ pub fn output_with(command: &mut Command, timeout: Duration) -> Result<Output> {
     })
 }
 pub fn run(command: Command) -> Result<String> {
+    run_with(command, Duration::from_secs(240))
+}
+pub fn run_with(mut command: Command, timeout: Duration) -> Result<String> {
     let program = command.get_program().to_string_lossy().into_owned();
-    let result = output(command)?;
+    let result = output_with(&mut command, timeout)?;
     ensure!(
         result.status.success(),
         "{program}が失敗しました: {}\n{}",

@@ -385,15 +385,14 @@ fn maintenance(f: &mut Fixture) -> Result<String> {
     f.ctl(&["maintenance-end"])?;
     f.check("failed maintenance exit preserves its guard for an explicit repaired retry");
     let mut config = f.config.clone();
-    config.maintenance.minimum_free_mib = u64::MAX;
+    config.maintenance.minimum_free_mib = 1 << 40;
     let path = f.root.join("full.toml");
     fs::write(&path, toml::to_string_pretty(&config)?)?;
     let commands = fs::read(f.data().join("worlds/commands.log"))?;
     let invocation = f.status()?["invocation"].clone();
+    let rejected = command::output(cmd!(&f.binary, "--config", path, "backup"))?;
     ensure!(
-        !command::output(cmd!(&f.binary, "--config", path, "backup"))?
-            .status
-            .success(),
+        !rejected.status.success() && rejected.stderr.contains("空き容量"),
         "容量不足が拒否されません"
     );
     ensure!(

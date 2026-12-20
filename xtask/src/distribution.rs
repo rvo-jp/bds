@@ -325,10 +325,12 @@ pub fn apply(host: &str, directory: &str, commit: &str, fresh: bool) -> Result<(
         );
         "/usr/local/bin/bdsctl".into()
     };
-    let output = remote(
-        host,
-        &format!("'{installer}' {operation} '{directory}' '{commit}'"),
-    )?;
+    let mut command = ssh_command(host)?;
+    command.arg(format!(
+        "'{installer}' {operation} '{directory}' '{commit}'"
+    ));
+    // The server's configured stop, port-reuse and bounded restart waits can exceed four minutes.
+    let output = command::run_with(command, std::time::Duration::from_secs(3600))?;
     println!("{output}");
     Ok(())
 }
@@ -400,6 +402,30 @@ mod tests {
         assert!(!bundle.root.join("src").exists());
         assert!(!bundle.root.join("xtask").exists());
         assert!(package_at(&work.0.join("repo"), &out, &binary).is_err());
+    }
+    #[test]
+    fn transfer_rejects_archive_links_before_they_can_escape_the_staging_directory() {
+        let work = command::temporary("bds-archive-test-").unwrap();
+        let archive = work.0.join("linked.tar.gz");
+        let mut tar = tar::Builder::new(GzEncoder::new(
+            fs::File::create(&archive).unwrap(),
+            Compression::default(),
+        ));
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        header.set_mode(0o777);
+        tar.append_link(
+            &mut header,
+            format!("{}/bdsctl", bundle::NAME),
+            "/etc/passwd",
+        )
+        .unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+        let destination = work.0.join("unpack");
+        fs::create_dir(&destination).unwrap();
+        assert!(unpack(&archive, &destination, &"a".repeat(40)).is_err());
+        assert!(fs::read_dir(destination).unwrap().next().is_none());
     }
     #[test]
     fn package_rejects_dirty_source_and_a_binary_from_a_different_commit() {
