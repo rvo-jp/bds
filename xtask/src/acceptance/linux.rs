@@ -334,8 +334,7 @@ fn idle_and_http(f: &mut Fixture) -> Result<ResidentMeasurements> {
         http(f, "{}")?.starts_with("HTTP/1.1 401"),
         "署名なしHTTPが拒否されません"
     );
-    let mut slow = Vec::new();
-    for i in 0..4 {
+    let open_slow = || -> Result<TcpStream> {
         let mut stream = TcpStream::connect(&f.config.discord.listen)?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         write!(
@@ -344,28 +343,40 @@ fn idle_and_http(f: &mut Fixture) -> Result<ResidentMeasurements> {
             util::now(),
             "0".repeat(128)
         )?;
-        slow.push(stream);
-        if i == 0 {
-            std::thread::sleep(Duration::from_millis(100));
-            ensure!(
-                http(f, "{}")?.starts_with("HTTP/1.1 401"),
-                "遅い要求が受付を妨害しています"
-            );
+        Ok(stream)
+    };
+    let mut pending = open_slow()?;
+    ensure!(
+        http(f, "{}")?.starts_with("HTTP/1.1 401"),
+        "遅い要求が受付を妨害しています"
+    );
+    let mut response = String::new();
+    pending.read_to_string(&mut response)?;
+    ensure!(
+        response.starts_with("HTTP/1.1 408"),
+        "遅い要求に期限がありません"
+    );
+    drop(pending);
+    // A response FIN can precede handler cleanup. Observe all responses rather than
+    // assuming exactly which four connections acquired a worker before a fifth probe.
+    let slow: Vec<_> = (0..5).map(|_| open_slow()).collect::<Result<_>>()?;
+    let mut rejected = 0;
+    let mut timed_out = 0;
+    for mut stream in slow {
+        let mut response = String::new();
+        stream.read_to_string(&mut response)?;
+        if response.starts_with("HTTP/1.1 503") {
+            rejected += 1;
+        } else if response.starts_with("HTTP/1.1 408") {
+            timed_out += 1;
+        } else {
+            anyhow::bail!("遅い要求への応答が不正です: {response}");
         }
     }
-    std::thread::sleep(Duration::from_millis(100));
     ensure!(
-        http(f, "{}")?.starts_with("HTTP/1.1 503"),
-        "接続数に上限がありません"
+        rejected > 0 && (1..=4).contains(&timed_out),
+        "同時接続上限を確認できません: rejected={rejected}, timed_out={timed_out}"
     );
-    for mut stream in slow {
-        let mut bytes = [0; 256];
-        let n = stream.read(&mut bytes)?;
-        ensure!(
-            String::from_utf8_lossy(&bytes[..n]).starts_with("HTTP/1.1 408"),
-            "遅い要求に期限がありません"
-        );
-    }
     f.check("HTTP authorization, absolute deadlines and connection limits hold under concurrent requests");
     Ok(ResidentMeasurements {
         resident_pss_kib: pss,
