@@ -222,6 +222,3 @@ pub fn protect(c: &Config, id: &str, value: bool) -> Result<()> {
     s.protected = value;
     util::json(&c.snapshots().join(id).join("snapshot.json"), &s, 0o644)
 }
-pub fn export(c: &Config, id: &str, to: &Path) -> Result<()> {
-    crate::archive::export(c, id, to)
-}

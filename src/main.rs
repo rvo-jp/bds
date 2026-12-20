@@ -109,7 +109,7 @@ fn run() -> Result<()> {
         "export" => {
             util::root()?;
             let _lock = operations::lock(&c, 0)?;
-            snapshots::export(&c, value(0)?, Path::new(value(1)?))?
+            archive::export(&c, value(0)?, Path::new(value(1)?))?
         }
         "supervise" => supervisor::run(&c)?,
         "discord" => discord::serve(&c)?,
