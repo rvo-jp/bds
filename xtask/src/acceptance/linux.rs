@@ -938,9 +938,10 @@ fn stop_error(f: &mut Fixture) -> Result<()> {
     fs::write(f.work()?.join("mode"), "large-stop-output")?;
     f.start()?;
     let status = f.config.paths.runtime.join("status.json");
+    let restarts = f.prop("NRestarts")?;
     fs::remove_file(&status)?;
     fs::create_dir(&status)?;
-    command::run(cmd!("systemctl", "--no-block", "stop", &f.unit))?;
+    f.ctl(&["console", "stop"])?;
     let result = wait(
         || Ok(f.prop("ActiveState")? == "failed" && f.prop("MainPID")? == "0"),
         10,
@@ -948,8 +949,13 @@ fn stop_error(f: &mut Fixture) -> Result<()> {
     fs::remove_dir(&status)?;
     fs::remove_file(f.work()?.join("mode"))?;
     result?;
+    std::thread::sleep(Duration::from_secs(2));
+    ensure!(
+        f.prop("ExecMainStatus")? == "78" && f.prop("NRestarts")? == restarts,
+        "管理側の保存失敗をBDS異常として再試行しました"
+    );
     f.check(
-        "supervisor failure drains large stop output without leaving a child or forcing a kill",
+        "manager write failure stops retries and drains large stop output without forcing a kill",
     );
     Ok(())
 }

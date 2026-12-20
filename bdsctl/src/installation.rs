@@ -380,13 +380,16 @@ fn upgrade_with(
         "前回の配布記録があります。復旧手順を確認してください"
     );
     let plan = Plan::new(bundle, config, layout, machine)?;
-    for unit in [
-        "bds-daily.service",
-        "bds-update.service",
-        "bds-discord-restart.service",
-        "bds-discord-reboot.service",
-    ] {
-        stopped(machine, unit)?;
+    let jobs = ["bds-daily.service", "bds-update.service"]
+        .map(str::to_owned)
+        .into_iter()
+        .chain(
+            crate::discord::Action::ALL
+                .iter()
+                .map(|action| action.unit()),
+        );
+    for unit in jobs {
+        stopped(machine, &unit)?;
     }
     let mut services = BTreeMap::new();
     for unit in ["bds-daily.timer", "bds-update.timer", "bds-discord.service"] {

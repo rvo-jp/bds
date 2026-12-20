@@ -39,6 +39,14 @@ impl std::error::Error for Failure {}
 pub fn kind(error: &anyhow::Error) -> Option<FailureKind> {
     error.downcast_ref::<Failure>().map(|failure| failure.kind)
 }
+/// Untyped management I/O must never become evidence against a BDS candidate.
+pub fn manager_error(error: anyhow::Error) -> anyhow::Error {
+    if kind(&error).is_some() {
+        error
+    } else {
+        Failure::observation(error).into()
+    }
+}
 pub fn exit_status(error: &anyhow::Error) -> i32 {
     match kind(error) {
         Some(FailureKind::Preparation | FailureKind::Observation) => PREVENT_RESTART_EXIT_STATUS,
@@ -118,5 +126,12 @@ mod tests {
         assert_eq!(from_record(Some(&old), "1").kind, FailureKind::Bds);
         assert_eq!(from_record(None, "1").kind, FailureKind::Preparation);
         assert!(!rejects_candidate(&anyhow::anyhow!("manager I/O failure")));
+        let manager = manager_error(anyhow::anyhow!("status write failure"));
+        assert_eq!(kind(&manager), Some(FailureKind::Observation));
+        assert_eq!(exit_status(&manager), 78);
+        assert!(!rejects_candidate(&manager));
+        let child =
+            manager_error(Failure::new(FailureKind::Bds, anyhow::anyhow!("child exited")).into());
+        assert!(rejects_candidate(&child));
     }
 }

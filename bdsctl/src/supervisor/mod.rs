@@ -109,11 +109,20 @@ fn flush(child: &mut Child, queue: &mut VecDeque<u8>) -> Result<()> {
     }
     let b = queue.make_contiguous();
     match child.stdin.as_mut().context("stdinがありません")?.write(b) {
-        Ok(0) => bail!("コンソール入力を送信できません"),
+        Ok(0) => {
+            return Err(Failure::new(
+                FailureKind::Bds,
+                anyhow::anyhow!("BDSがコンソール入力を閉じました"),
+            )
+            .into());
+        }
         Ok(n) => {
             queue.drain(..n);
         }
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+            return Err(Failure::new(FailureKind::Bds, e.into()).into());
+        }
         Err(e) => return Err(e.into()),
     }
     Ok(())
@@ -264,10 +273,13 @@ impl Startup {
     }
     fn check(&mut self, c: &Config, pid: u32, queue: &mut VecDeque<u8>) -> Result<bool> {
         let now = Instant::now();
-        ensure!(
-            self.stable.is_some() || now < self.expires,
-            "起動期限内に接続受付・応答を確認できませんでした"
-        );
+        if self.stable.is_none() && now >= self.expires {
+            return Err(Failure::new(
+                FailureKind::Bds,
+                anyhow::anyhow!("起動期限内に接続受付・応答を確認できませんでした"),
+            )
+            .into());
+        }
         if self.pending.is_some_and(|pending| {
             pending.elapsed() >= Duration::from_secs(c.server.response_seconds)
         }) {
@@ -321,7 +333,7 @@ fn failure(c: &Config, s: &mut Status, reason: &str, logs: &VecDeque<String>) ->
     s.failed = true;
     s.reason = reason.into();
     if s.failure_kind.is_none() {
-        s.failure_kind = Some(FailureKind::Bds);
+        s.failure_kind = Some(FailureKind::Observation);
     }
     publish(c, s)?;
     let d = c.paths.diagnostics.clone();
@@ -425,6 +437,9 @@ fn launch(
 }
 
 pub fn run(c: &Config) -> Result<()> {
+    run_once(c).map_err(startup::manager_error)
+}
+fn run_once(c: &Config) -> Result<()> {
     ensure!(cfg!(target_os = "linux"), "BDS監督はLinux専用です");
     let mut signals = Signals::new()?;
     fs::create_dir_all(&c.paths.runtime)?;
@@ -584,15 +599,17 @@ pub fn run(c: &Config) -> Result<()> {
                     s.phase = Some(Phase::Stopped);
                 }
                 if !stopping {
+                    s.failure_kind = Some(FailureKind::Bds);
                     failure(c, &mut s, "BDSが予期せず終了しました", &logs)?;
                 }
                 publish(c, &mut s)?;
                 return if s.stopped {
                     Ok(())
                 } else {
-                    Err(startup_error
-                        .take()
-                        .unwrap_or_else(|| anyhow::anyhow!("BDSが異常終了しました")))
+                    Err(startup_error.take().unwrap_or_else(|| {
+                        Failure::new(FailureKind::Bds, anyhow::anyhow!("BDSが異常終了しました"))
+                            .into()
+                    }))
                 };
             }
             if stop_requested && !stopping {
@@ -620,15 +637,15 @@ pub fn run(c: &Config) -> Result<()> {
                         let error = if startup::kind(&error) == Some(FailureKind::Observation)
                             && child.try_wait()?.is_some()
                         {
-                            anyhow::anyhow!("BDSが起動確認中に終了しました")
+                            Failure::new(
+                                FailureKind::Bds,
+                                anyhow::anyhow!("BDSが起動確認中に終了しました"),
+                            )
+                            .into()
                         } else {
                             error
                         };
-                        let error = if startup::kind(&error).is_some() {
-                            error
-                        } else {
-                            Failure::new(FailureKind::Bds, error).into()
-                        };
+                        let error = startup::manager_error(error);
                         s.failure_kind = startup::kind(&error);
                         failure(c, &mut s, &format!("{error:#}"), &logs)?;
                         notifications.send(if startup::kind(&error) == Some(FailureKind::Observation) {
@@ -680,10 +697,11 @@ pub fn run(c: &Config) -> Result<()> {
             )?;
         }
     })();
+    let outcome = outcome.map_err(startup::manager_error);
     if let Err(error) = &outcome {
         s.failed = true;
         s.ready = false;
-        s.failure_kind = startup::kind(error).or(Some(FailureKind::Bds));
+        s.failure_kind = startup::kind(error);
         if s.reason.is_empty() {
             s.reason = format!("{error:#}");
         }
