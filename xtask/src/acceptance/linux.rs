@@ -498,6 +498,17 @@ fn copy_failures(f: &mut Fixture) -> Result<()> {
     let bin = f.root.join("copy-bin");
     fs::create_dir(&bin)?;
     std::os::unix::fs::symlink(std::env::current_exe()?, bin.join("rsync"))?;
+    use std::os::unix::ffi::OsStringExt;
+    let opaque = std::ffi::OsString::from_vec(vec![0xff]);
+    let mut adapter = cmd!(bin.join("rsync"), opaque);
+    adapter
+        .env("BDS_XTASK_RSYNC_ROOT", &f.root)
+        .env("BDS_XTASK_RSYNC_MODE", "fail");
+    let rejected = command::output(adapter)?;
+    ensure!(
+        rejected.status.code() == Some(1) && rejected.stderr.contains("injected copy failure"),
+        "rsync試験adapterが非UTF-8引数を受け取れません"
+    );
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let mut c = f.ctl_command(&["backup"]);
     c.env("PATH", &path)

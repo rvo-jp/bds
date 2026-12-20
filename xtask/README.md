@@ -55,5 +55,5 @@ cargo xtask package
 ## moduleの責務
 
 - `distribution`はコミットに結合した配布物・転送・明示的な反映を担当します。配布形式はbdsctlの`bundle`と共有します。
-- `acceptance`は操作のinterfaceから結果を検証します。模擬BDSと実BDSは実際のadapterで、配置物の文字列を別の実装へ複製しません。
+- `acceptance`は操作のinterfaceから結果を検証します。模擬BDSと実BDSは実際のadapterで、配置物の文字列を別の実装へ複製しません。試験用adapterの内部呼出しと起動条件もこのmoduleが扱い、CLIには公開タスクの選択だけを置きます。
 - `command`はローカルの外部コマンドの期限と一時領域を担当します。汎用ワークフローや常駐処理を作りません。

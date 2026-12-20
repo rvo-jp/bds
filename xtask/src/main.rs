@@ -11,26 +11,8 @@ fn main() {
     }
 }
 fn run() -> Result<()> {
-    if std::env::var_os("BDS_XTASK_MOCK_ROOT").is_some()
-        && std::env::args_os()
-            .next()
-            .as_deref()
-            .and_then(|p| std::path::Path::new(p).file_name())
-            .is_some_and(|n| {
-                ["nft", "logger", "systemctl", "sudo", "sudoedit", "ufw"]
-                    .iter()
-                    .any(|v| n == *v)
-            })
-    {
-        return acceptance::mock();
-    }
-    if std::env::args_os()
-        .next()
-        .as_deref()
-        .and_then(|p| std::path::Path::new(p).file_name())
-        .is_some_and(|n| n == "rsync")
-    {
-        return acceptance::rsync_fixture();
+    if let Some(result) = acceptance::helper() {
+        return result;
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
     let Some(action) = args.first().map(String::as_str) else {
@@ -107,15 +89,6 @@ fn run() -> Result<()> {
                 "test-bds BDSCTL [OFFICIAL_ZIP]"
             );
             acceptance::real_bds(Path::new(value(1)?), args.get(2).map(Path::new))?;
-        }
-        "_network" => acceptance::network(&args[1..])?,
-        "_delayed-start" => {
-            use std::os::unix::process::CommandExt;
-            ensure!(args.len() == 3, "_delayed-start BDSCTL CONFIG");
-            std::thread::sleep(std::time::Duration::from_secs(21));
-            return Err(cmd!(value(1)?, "--config", value(2)?, "start-check")
-                .exec()
-                .into());
         }
         _ => bail!("不明なxtask: {action}"),
     }
