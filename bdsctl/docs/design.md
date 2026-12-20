@@ -4,7 +4,6 @@
 
 サーバー用の正本は`bdsctl/`、開発PC・CI用の正本は`xtask/`です。Cargo workspaceの依存方向はxtaskからbdsctlだけです。bdsctlだけをビルド・配布し、開発用の依存をサーバーへ持ち込みません。
 
-
 日常操作のinterfaceは`bdsctl`です。安全に停止・コピー・起動する条件は各操作のimplementationへ集め、CLI・Discord・定期実行で同じ処理を使います。interfaceを増やさずdepthを保ち、変更と検証のlocalityを優先します。
 
 | module | 責務 |
@@ -13,6 +12,7 @@
 | `discord/` | 署名検証・認可・本人確認・操作受付。HTTP読込は内部の`http.rs`が担当する |
 | `operations/` | 起動停止、バックアップ・更新、初回配置、復元、中断復旧。公開窓口は`mod.rs` |
 | `admin.rs` | 保守状態と要求時の状態・容量表示 |
+| `startup.rs` / `signals.rs` | 起動失敗の意味、監督と設置が共有するシグナル待機 |
 | `releases.rs` | 公式本体の取得・検証、実行コピーの準備・有効化・世代整理 |
 | `snapshots.rs` | 停止済みデータの保存・検証・保護・保持世代の整理 |
 | `archive.rs` | 本体とスナップショットを含む災害復元アーカイブの書き出し・取り込み |
@@ -20,7 +20,7 @@
 | `installation.rs` / `bundle.rs` | 配布物の照合・短命な設置と更新、失敗時の管理ファイル復旧 |
 | `config.rs` / `setup.rs` | 設定の正本と、その設定から生成するsystemd・操作権限・配置 |
 
-`operations/`内は`lifecycle`（起動停止）、`maintenance`（バックアップ・更新）、`placement`（初回配置）、`restore`（復元）、`recovery`（中断復旧）、`state`（操作記録と共通条件）に分けます。監督のTCP確認・シグナル・通知はその内部実装です。永続記録の型・ファイル名・権限は担当moduleの`Record<T>`定義へ置きます。
+`operations/`内は`lifecycle`（起動停止）、`maintenance`（バックアップ・更新）、`placement`（初回配置）、`restore`（復元）、`recovery`（中断復旧）、`state`（操作記録と共通条件）に分けます。監督のTCP確認・通知はその内部実装です。永続記録の型・ファイル名・権限は担当moduleの`Record<T>`定義へ置きます。
 
 実行コピーの配置と起動時の権限設定は`releases.rs`が担当します。非特権での組立と起動前の仕上げを分け、呼出側には可変パスや識別鍵の所有権の知識を持たせません。
 

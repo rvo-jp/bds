@@ -52,6 +52,27 @@ struct Native {
 }
 impl Native {
     fn new() -> Result<Self> {
+        let path = std::env::var_os("PATH").context("PATHがありません")?;
+        for program in [
+            "systemctl",
+            "rsync",
+            "zstd",
+            "id",
+            "getent",
+            "useradd",
+            "groupadd",
+            "usermod",
+            "chown",
+            "pkcheck",
+        ] {
+            ensure!(
+                std::env::split_paths(&path).any(|directory| {
+                    fs::metadata(directory.join(program))
+                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                }),
+                "{program}が必要です"
+            );
+        }
         Ok(Self {
             signals: RefCell::new(Signals::installation()?),
         })
