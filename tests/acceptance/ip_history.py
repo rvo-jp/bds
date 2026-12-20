@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise IP observation in disposable Linux networks, never the host rules.
 
-Usage (root): python3 tests/ip_history_acceptance.py HISTORY_CONFIG BAN_CONFIG
+Usage (root): python3 tests/acceptance/ip_history.py HISTORY_CONFIG BAN_CONFIG
 Requires nft >= 1.0.9, ip and unshare. No production journal settings are changed.
 """
 import json

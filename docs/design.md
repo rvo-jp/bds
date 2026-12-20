@@ -46,11 +46,13 @@ TCP待受の調査は「所有する待受あり」「待受なし」「確認�
 
 ## コードと定義の所在
 
-`operations/mod.rs` は操作の公開窓口です。実装は `lifecycle.rs`（起動停止）、`maintenance.rs`（バックアップと更新）、`placement.rs`（初期配置の確定とデータ移行）、`legacy.rs`（停止前の旧公式パック検証）、`restore.rs`（復元と巻き戻し）、`recovery.rs`（中断復旧）、`state.rs`（操作状態と共通条件）に分けます。同じ操作の別実装は持ちません。TCP表の読み取りと起動前のbind確認は`tcp.rs`に集約し、起動前確認と所有待受の確認で別のパーサーを持ちません。
+`operations/mod.rs` は操作の公開窓口です。実装は `lifecycle.rs`（起動停止）、`maintenance.rs`（バックアップと更新）、`placement.rs`（初期配置の確定とデータ移行）、`legacy.rs`（停止前の旧公式パック検証）、`restore.rs`（復元と巻き戻し）、`recovery.rs`（中断復旧）、`state.rs`（操作状態と共通条件）に分けます。同じ操作の別実装は持ちません。監督の補助実装は`supervisor/`に置き、TCP表の読み取りと起動前のbind確認は`supervisor/tcp.rs`に集約し、起動前確認と所有待受の確認で別のパーサーを持ちません。`signals.rs`と`notifications.rs`も監督内の実装です。Discord受付のHTTP処理は`discord/http.rs`に置きます。`archive.rs`は災害復元用アーカイブの書き出し・取り込み、`operations/recovery.rs`は中断操作の復旧を担当します。
 
 永続記録は担当モジュールの `Record<T>` 定数でファイル名・データ型・権限を定義します。保存と削除の同期処理は `src/state.rs`、排他ロックの配置も同じモジュールに集約します。処理段階・保存理由・Discord操作は列挙型で表し、Rustの値・保存名・表示名・文字列からの変換は一つの対応表から作ります。不明な段階を正常な状態として扱いません。操作記録と起動許可は同じプロセス識別・生存判定を使います。既存のJSONの名前と構造は維持します。
 
 Discordの受付・登録・実行・サービス生成・Polkit権限は同じ操作一覧を参照します。受付済み記録が壊れている場合は、新しい要求で上書きせず管理者の確認を求めます。
+
+隔離試験と専用adapterは`tests/acceptance/`に集めます。`support/`に模擬BDS・試験用の版取得adapter・隔離したsystemd定義の準備を置き、Rustの試験用実行ファイルはCargoの明示的なexample targetとしてビルドします。`linux.py`には管理バイナリと試験用実行ファイルのディレクトリを渡します。試験用実行ファイルは本番配布物へ含めません。
 
 設定の既定値は `Config::default()` を正本とし、設定例は必要な上書きだけを記載します。全既定値は `--default-config` でコードから出力します。READMEは運用の説明、設計文書は責務と制約の説明に使い、別の実装や過去版は置きません。
 

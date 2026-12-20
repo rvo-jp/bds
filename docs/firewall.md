@@ -55,7 +55,7 @@ sudo ufw status numbered
 専用表の変更は、本番と分離したネットワーク名前空間でTCP・UDPの新規通信と確立済み通信、受信と送信、対象外IPと管理ポート、再適用・不正設定・解除を検証します。確認のために本番BDSを停止したり、BAN対象へ外部パケットを送ったりしません。
 
 ```sh
-sudo python3 tests/firewall_acceptance.py deploy/ufw-ipban.nft.example
+sudo python3 tests/acceptance/firewall.py deploy/ufw-ipban.nft.example
 ```
 
 試験はホストのネットワークでの内部実行とPythonの最適化モードを拒否します。UFW後段の拒否が迂回されないことも確認します。

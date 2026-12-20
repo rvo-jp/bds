@@ -1,6 +1,6 @@
 from pathlib import Path
 import unittest
-from unit_fixture import isolated_unit
+from acceptance.support.unit_fixture import isolated_unit
 
 
 class UnitFixture(unittest.TestCase):

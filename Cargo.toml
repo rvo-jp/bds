@@ -25,6 +25,18 @@ flate2 = "1"
 tar = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
+[[example]]
+name = "fake_bds"
+path = "tests/acceptance/support/fake_bds.rs"
+
+[[example]]
+name = "auto_update"
+path = "tests/acceptance/support/auto_update.rs"
+
+[[example]]
+name = "initialize"
+path = "tests/acceptance/support/initialize.rs"
+
 [profile.release]
 lto = true
 codegen-units = 1

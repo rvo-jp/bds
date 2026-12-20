@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use bdsctl::{
-    admin, config::Config, discord, operations, recovery, setup, snapshots, supervisor, util,
+    admin, archive, config::Config, discord, operations, setup, snapshots, supervisor, util,
 };
 use std::path::Path;
 fn main() {
@@ -142,7 +142,7 @@ fn run() -> Result<()> {
                 "inventory" => admin::inventory(&c)?,
                 "deployment-check" => admin::deployment_check(&c)?,
                 "start-check" => operations::start_check(&c)?,
-                "import-package" => recovery::import(&c, Path::new(value(0)?))?,
+                "import-package" => archive::import(&c, Path::new(value(0)?))?,
                 "recover" => operations::recover(&c)?,
                 "init" => operations::init(&c)?,
                 "prepare-legacy" => {

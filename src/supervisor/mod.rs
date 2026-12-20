@@ -1,12 +1,13 @@
-#[cfg(target_os = "linux")]
-use crate::tcp::inspect_listener;
+mod notifications;
+mod signals;
+mod tcp;
 use crate::{
     config::{Config, port},
-    signals::Signals,
     util,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use signals::Signals;
 use std::{
     collections::VecDeque,
     fs,
@@ -19,6 +20,8 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+#[cfg(target_os = "linux")]
+use tcp::inspect_listener;
 
 crate::model::text_enum! {
     pub enum Phase {
@@ -366,9 +369,9 @@ fn await_port(c: &Config, port: u16, signals: &mut Signals) -> Result<bool> {
         if signals.receive()? {
             return Ok(false);
         }
-        match crate::tcp::availability(port)? {
-            crate::tcp::Availability::Available => return Ok(true),
-            crate::tcp::Availability::Closing => {
+        match tcp::availability(port)? {
+            tcp::Availability::Available => return Ok(true),
+            tcp::Availability::Closing => {
                 if !announced {
                     eprintln!("TCP {port}: 終了待ちの接続が解消するまでBDSの起動を保留します");
                     notify("STATUS=TCPポートの終了待ち接続が解消するのを待機中（BDS未起動）")?;
@@ -451,7 +454,7 @@ pub fn run(c: &Config) -> Result<()> {
     let vendor = c.paths.releases.join(&release);
     let work = crate::releases::working(c, &release);
     let recovered = status(c).map(|s| s.failed).unwrap_or(false);
-    let notifications = crate::notifications::Notifier::new(c.paths.webhook_file.clone())?;
+    let notifications = notifications::Notifier::new(c.paths.webhook_file.clone())?;
     let mut s = Status {
         invocation: std::env::var("INVOCATION_ID").unwrap_or_default(),
         boot: util::boot(),

@@ -35,9 +35,9 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y rsync zstd musl-tools iproute2 nftables ufw rsyslog
       - name: Test firewall and IP history in private networks
         run: |
-          sudo python3 tests/firewall_acceptance.py deploy/ufw-ipban.nft.example
-          sudo python3 tests/ip_history_acceptance.py deploy/ufw-ip-history.nft.example deploy/ufw-ipban.nft.example
-          sudo python3 tests/ip_history_integration.py
+          sudo python3 tests/acceptance/firewall.py deploy/ufw-ipban.nft.example
+          sudo python3 tests/acceptance/ip_history.py deploy/ufw-ip-history.nft.example deploy/ufw-ipban.nft.example
+          sudo python3 tests/acceptance/ip_history_integration.py
       - run: cargo +1.96.1 fmt --check
       - run: cargo +1.96.1 clippy --locked --all-targets -- -D warnings
       - run: cargo +1.96.1 test --locked
@@ -48,11 +48,11 @@ jobs:
           BDS_COMMIT: ${{ github.sha }}
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           CC_x86_64_unknown_linux_musl: musl-gcc
-      - run: sudo env BDS_ACCEPTANCE_REPORT="$RUNNER_TEMP/bds-validation.json" python3 tests/linux_acceptance.py target/x86_64-unknown-linux-musl/release/bdsctl target/x86_64-unknown-linux-musl/release/examples/fake_bds
+      - run: sudo env BDS_ACCEPTANCE_REPORT="$RUNNER_TEMP/bds-validation.json" python3 tests/acceptance/linux.py target/x86_64-unknown-linux-musl/release/bdsctl target/x86_64-unknown-linux-musl/release/examples
       - name: Test official BDS in a private network
         run: |
           curl --fail --location --retry 2 --max-time 180 -A 'Mozilla/5.0 bdsctl' -o "$RUNNER_TEMP/bedrock.zip" https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-1.26.63.1.zip
-          sudo python3 tests/real_bds_acceptance.py target/x86_64-unknown-linux-musl/release/bdsctl "$RUNNER_TEMP/bedrock.zip"
+          sudo python3 tests/acceptance/real_bds.py target/x86_64-unknown-linux-musl/release/bdsctl "$RUNNER_TEMP/bedrock.zip"
       - run: deploy/package.sh
         env:
           BDS_VALIDATION_REPORT: ${{ runner.temp }}/bds-validation.json

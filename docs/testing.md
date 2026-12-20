@@ -10,7 +10,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 cargo build --release --locked --bins --examples
-sudo python3 tests/linux_acceptance.py target/release/bdsctl target/release/examples/fake_bds
+sudo python3 tests/acceptance/linux.py target/release/bdsctl target/release/examples
 ```
 
 隔離試験は一時ユーザー・一時サービス・模擬BDS・一時ワールド・ループバックの空きポートを使います。実際のMinecraftサービスを停止・変更しません。起動確認、停止バックアップ、コピー失敗からの復帰、コピー親プロセス終了時のロック保持、復元、更新失敗時のワールドと本体の巻き戻し、中断後の復旧、root操作結果の読み取り、同じ操作の再実行拒否を検証します。
@@ -35,7 +35,7 @@ sudo python3 tests/linux_acceptance.py target/release/bdsctl target/release/exam
 
 旧パックの準備はMinecraft稼働中に実行し、起動IDと移行元が変わらないことを確認します。旧公式版と一致した残存ファイルだけを許可し、現行ファイルの欠落・改変、未確認の追加、準備後の残存ファイルの変更・削除は取り込み前に拒否します。取り込み成功時には独自パックを保全し、元データを残し、準備記録を消します。所有者変更の失敗から再開する試験も行います。
 
-公式BDSの試験は`tests/real_bds_acceptance.py`で行います。固定した公式ZIPのSHA-256を照合し、一時ユーザー・一時ワールド・独立したネットワーク名前空間のサービスで起動します。ネットワークはループバックだけで、本番や外部のプレイヤーは接続できません。実際のBDSによるキャッシュ・ログ作成、正常停止と連続再起動、停止バックアップと全件検証、キャッシュ保持、公式配布物の全ファイルが不変であることを確認します。この試験は外部からのログイン・SwitchやDiscordの実機確認を代替しません。
+公式BDSの試験は`tests/acceptance/real_bds.py`で行います。固定した公式ZIPのSHA-256を照合し、一時ユーザー・一時ワールド・独立したネットワーク名前空間のサービスで起動します。ネットワークはループバックだけで、本番や外部のプレイヤーは接続できません。実際のBDSによるキャッシュ・ログ作成、正常停止と連続再起動、停止バックアップと全件検証、キャッシュ保持、公式配布物の全ファイルが不変であることを確認します。この試験は外部からのログイン・SwitchやDiscordの実機確認を代替しません。
 
 模擬BDSは`PR_SET_DUMPABLE=0`で監督からのFD調査を拒否する場合も試験します。確認処理の異常が終了コード78として伝わり、正常停止後にsystemdが再起動しないことと、標準エラーに出た起動ログも処理できることを確認します。
 

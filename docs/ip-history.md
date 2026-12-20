@@ -95,8 +95,8 @@ sudo nft list table inet bds_ip_history
 Linux root環境で、設定をホストのネットワークへ適用しない試験を実行します。vethでつないだ2つの隔離ネットワークを使い、終了時に削除します。
 
 ```sh
-sudo python3 tests/ip_history_acceptance.py deploy/ufw-ip-history.nft.example deploy/ufw-ipban.nft.example
-sudo python3 tests/ip_history_integration.py
+sudo python3 tests/acceptance/ip_history.py deploy/ufw-ip-history.nft.example deploy/ufw-ipban.nft.example
+sudo python3 tests/acceptance/ip_history_integration.py
 ```
 
 IPv4/IPv6・TCP/UDPの記録対象、重複抑制、期限の非延長、頻度制限・集合満杯でも通信が通ること、BANの維持、原子的な再適用と撤去を確認します。ホスト名前空間での内部実行とPythonの最適化モードを拒否します。隔離試験はカウンターで出力条件を検証し、本番反映後に実際のjournalへの保存と重複ファイルがないことを別に確認します。

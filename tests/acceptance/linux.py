@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Real Linux/systemd acceptance with disposable units, user, data and loopback ports.
 Does not operate bds.service, existing worlds, Discord endpoints or OS reboot.
-Run as root: python3 tests/linux_acceptance.py BDSCTL FAKE_BDS
+Run as root: python3 tests/acceptance/linux.py BDSCTL FIXTURES_DIRECTORY
 """
 import fcntl,hashlib,json,os,pathlib,pwd,shutil,signal,socket,subprocess,sys,tempfile,time,uuid
 
-from unit_fixture import isolated_unit
+from support.unit_fixture import isolated_unit
 
 def run(*args,ok=True,timeout=90):
     result=subprocess.run([str(a) for a in args],capture_output=True,text=True,timeout=timeout)
@@ -19,7 +19,10 @@ def port():
 
 def main():
     assert os.geteuid()==0 and sys.platform=='linux'
-    source=pathlib.Path(sys.argv[1]).resolve();fake=pathlib.Path(sys.argv[2]).resolve();updater=fake.with_name("auto_update");initializer=fake.with_name("initialize")
+    source=pathlib.Path(sys.argv[1]).resolve();fixtures=pathlib.Path(sys.argv[2]).resolve()
+    fake=fixtures/"fake_bds";updater=fixtures/"auto_update";initializer=fixtures/"initialize"
+    for program in (source,fake,updater,initializer):
+        if not program.is_file():raise RuntimeError(f"Missing acceptance program: {program}")
     token=uuid.uuid4().hex[:8];user='bds-test-'+token;unit='bds-smoke-'+token+'.service';receiver='bds-smoke-discord-'+token+'.service'
     # /run may be mounted noexec. Keep executable copies on the same kind of
     # persistent storage as production; test runtime creation separately.

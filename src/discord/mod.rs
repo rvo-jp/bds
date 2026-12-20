@@ -1,4 +1,5 @@
 //! Discord HTTP interactions. No gateway connection or stored Bot Token.
+mod http;
 use crate::state::Record;
 use crate::{config::Config, operations, util};
 use anyhow::{Context, Result, ensure};
@@ -247,7 +248,7 @@ pub fn serve(c: &Config) -> Result<()> {
         let Ok(mut stream) = stream else { continue };
         use std::sync::atomic::Ordering;
         if connections.load(Ordering::Acquire) >= 4 {
-            crate::http::reject(&mut stream, 503);
+            http::reject(&mut stream, 503);
             continue;
         }
         connections.fetch_add(1, Ordering::AcqRel);
@@ -261,7 +262,7 @@ pub fn serve(c: &Config) -> Result<()> {
             .spawn(move || {
                 let _permit = permit;
                 if let Err(code) = receive(&config, &jobs, &mut stream, accepted) {
-                    crate::http::reject(&mut stream, code);
+                    http::reject(&mut stream, code);
                 }
             })
             .is_err()
@@ -283,7 +284,7 @@ fn receive(
     stream: &mut std::net::TcpStream,
     accepted: std::time::Instant,
 ) -> std::result::Result<(), u16> {
-    let request = crate::http::read(stream, accepted + std::time::Duration::from_secs(2))?;
+    let request = http::read(stream, accepted + std::time::Duration::from_secs(2))?;
     if !signed(
         &c.discord.public_key,
         &request.timestamp,
@@ -300,7 +301,7 @@ fn receive(
         handle(c, &value).map_err(|_| 500u16)?
     };
     // Dispatch an accepted operation even if its acknowledgement cannot be delivered.
-    let _ = crate::http::respond(stream, 200, response.to_string().as_bytes());
+    let _ = http::respond(stream, 200, response.to_string().as_bytes());
     if let Some(j) = launch {
         let unit = j.kind.unit();
         if util::systemctl(&["--no-block", "start", &unit]).is_err() {

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise official BDS in a disposable unit and persistent isolated network namespace.
-Usage (root): python3 tests/real_bds_acceptance.py BDSCTL OFFICIAL_ZIP
+Usage (root): python3 tests/acceptance/real_bds.py BDSCTL OFFICIAL_ZIP
 No production units, worlds, ports or Discord endpoints are used.
 """
 import hashlib,json,os,pathlib,pwd,shutil,subprocess,sys,tempfile,time,uuid,zipfile
@@ -8,7 +8,7 @@ import hashlib,json,os,pathlib,pwd,shutil,subprocess,sys,tempfile,time,uuid,zipf
 VERSION='1.26.63.1'
 ZIP_SHA256='b40b04c8f5a7c42a19ee685c22fc593e66116b9c22741b8c75489306b252ff62'
 
-from unit_fixture import isolated_unit
+from support.unit_fixture import isolated_unit
 
 def run(*args,ok=True,timeout=120):
     p=subprocess.run([str(x) for x in args],capture_output=True,text=True,timeout=timeout)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test one IPBAN config in an isolated network; never change the host firewall.
-Usage (Linux, root): python3 tests/firewall_acceptance.py CONFIG
+Usage (Linux, root): python3 tests/acceptance/firewall.py CONFIG
 Requires nft, ip and unshare. The config must have at least two blocked IPv4s.
 """
 import ipaddress,json,os,pathlib,re,socket,subprocess,sys
