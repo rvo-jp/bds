@@ -6,6 +6,7 @@ pub mod operations;
 pub mod releases;
 pub mod setup;
 pub mod snapshots;
+pub mod startup;
 pub mod supervisor;
 pub mod util;
 

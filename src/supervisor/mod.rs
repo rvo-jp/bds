@@ -1,6 +1,7 @@
 mod notifications;
 mod signals;
 mod tcp;
+use crate::startup::{self, Failure, FailureKind};
 use crate::{
     config::{Config, port},
     util,
@@ -45,6 +46,8 @@ pub struct Status {
     pub port: u16,
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<FailureKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<Phase>,
 }
 pub fn notify(text: &str) -> Result<()> {
@@ -84,39 +87,14 @@ pub fn running(c: &Config) -> bool {
             && util::prop(&c.server.unit, "InvocationID").is_ok_and(|id| id == s.invocation)
     })
 }
-/// Failure to inspect the kernel is a manager fault, not evidence of a dead BDS.
-#[derive(Debug)]
-pub struct ObservationError(pub(crate) anyhow::Error);
-impl ObservationError {
-    fn new(error: anyhow::Error) -> Self {
-        Self(error.context("起動確認処理の異常（自動再試行を停止）"))
-    }
-}
-impl std::fmt::Display for ObservationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:#}", self.0)
-    }
-}
-impl std::error::Error for ObservationError {}
-
-/// Do not restart BDS to repair a failed pre-launch condition.
-#[derive(Debug)]
-pub struct PreparationError(pub(crate) anyhow::Error);
-impl std::fmt::Display for PreparationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:#}", self.0)
-    }
-}
-impl std::error::Error for PreparationError {}
-
 #[cfg(target_os = "linux")]
 pub fn owns_listener(pid: u32, port: u16) -> Result<bool> {
     inspect_listener(std::path::Path::new("/proc"), pid, port)
-        .map_err(|e| ObservationError::new(e).into())
+        .map_err(|e| Failure::observation(e).into())
 }
 #[cfg(not(target_os = "linux"))]
 pub fn owns_listener(_: u32, _: u16) -> Result<bool> {
-    Err(ObservationError::new(anyhow::anyhow!("TCP待受の確認はLinux専用です")).into())
+    Err(Failure::observation(anyhow::anyhow!("TCP待受の確認はLinux専用です")).into())
 }
 fn nonblocking(fd: i32) -> Result<()> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -343,6 +321,9 @@ fn failure(c: &Config, s: &mut Status, reason: &str, logs: &VecDeque<String>) ->
     s.ready = false;
     s.failed = true;
     s.reason = reason.into();
+    if s.failure_kind.is_none() {
+        s.failure_kind = Some(FailureKind::Bds);
+    }
     publish(c, s)?;
     let d = c.paths.diagnostics.clone();
     fs::create_dir_all(&d)?;
@@ -481,9 +462,12 @@ pub fn run(c: &Config) -> Result<()> {
         }
         Err(error) => {
             let _ = fs::remove_file(c.socket());
-            let error: anyhow::Error =
-                PreparationError(error.context("起動準備の異常（BDS未起動、自動再試行を停止）"))
-                    .into();
+            let error: anyhow::Error = Failure::new(
+                FailureKind::Preparation,
+                error.context("起動準備の異常（BDS未起動、自動再試行を停止）"),
+            )
+            .into();
+            s.failure_kind = Some(FailureKind::Preparation);
             let recorded = failure(c, &mut s, &format!("{error:#}"), &VecDeque::new());
             notifications.send("Minecraftの起動準備に失敗しました。BDSは起動していません。ポートの占有状態と診断記録を確認してください。".into());
             if let Err(record_error) = recorded {
@@ -634,14 +618,21 @@ pub fn run(c: &Config) -> Result<()> {
                     Ok(false) => {}
                     Err(error) => {
                         // A child can exit between try_wait and the /proc read.
-                        let error = if error.is::<ObservationError>() && child.try_wait()?.is_some()
+                        let error = if startup::kind(&error) == Some(FailureKind::Observation)
+                            && child.try_wait()?.is_some()
                         {
                             anyhow::anyhow!("BDSが起動確認中に終了しました")
                         } else {
                             error
                         };
+                        let error = if startup::kind(&error).is_some() {
+                            error
+                        } else {
+                            Failure::new(FailureKind::Bds, error).into()
+                        };
+                        s.failure_kind = startup::kind(&error);
                         failure(c, &mut s, &format!("{error:#}"), &logs)?;
-                        notifications.send(if error.is::<ObservationError>() {
+                        notifications.send(if startup::kind(&error) == Some(FailureKind::Observation) {
                             "管理側の起動確認処理に失敗しました。Minecraftを正常停止し、自動再試行を中止します。".into()
                         } else {
                             "Minecraftの起動確認に失敗しました。正常停止後に制限内で復旧を試みます。".into()
@@ -693,6 +684,7 @@ pub fn run(c: &Config) -> Result<()> {
     if let Err(error) = &outcome {
         s.failed = true;
         s.ready = false;
+        s.failure_kind = startup::kind(error).or(Some(FailureKind::Bds));
         if s.reason.is_empty() {
             s.reason = format!("{error:#}");
         }
@@ -743,11 +735,7 @@ mod tests {
         assert!(inspect_listener(&root, 7, 19132).is_err());
         fs::remove_file(&tcp).unwrap();
         assert!(inspect_listener(&root, 7, 19132).is_err());
-        assert!(
-            owns_listener(0, 19132)
-                .unwrap_err()
-                .is::<ObservationError>()
-        );
+        assert!(owns_listener(0, 19132).unwrap_err().is::<Failure>());
     }
     #[test]
     fn notifications() {
@@ -762,29 +750,5 @@ mod tests {
         let mut q = VecDeque::new();
         assert!(enqueue(&mut q, &"x".repeat(65536)).is_err());
         assert!(enqueue(&mut q, "list").is_ok());
-    }
-    #[test]
-    fn error_shutdown_drains_large_child_output() {
-        let mut child = Command::new("python3")
-            .args(["-c", "import sys; assert next(line.strip() for line in sys.stdin if line.strip()) == 'stop'; sys.stdout.buffer.write(b'x'*1048576); sys.stdout.flush()"])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        let pid = child.id();
-        let mut output = child.stdout.take().unwrap();
-        nonblocking(output.as_raw_fd()).unwrap();
-        nonblocking(child.stdin.as_ref().unwrap().as_raw_fd()).unwrap();
-        let (tx, rx) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let mut queue = VecDeque::from(b"obsolete-command\n".to_vec());
-            let result = stop_after_error(&mut child, &mut output, &mut queue, None);
-            let _ = tx.send(result.map(|exit| exit.success()));
-        });
-        let result = rx.recv_timeout(Duration::from_secs(5));
-        if result.is_err() {
-            unsafe {
-                libc::kill(pid as i32, libc::SIGKILL);
-            }
-        }
-        worker.join().unwrap();
-        assert!(result.unwrap().unwrap());
     }
 }

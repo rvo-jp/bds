@@ -510,3 +510,36 @@ pub fn prune(c: &Config, protected: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+/// Assemble and finalize only the paths needed for a BDS start. Never rescan the world.
+pub(crate) fn prepare_for_start(c: &Config, id: &str) -> Result<()> {
+    prepare(c, id)?;
+    own_working(c, id)
+}
+
+fn own_working(c: &Config, id: &str) -> Result<()> {
+    // prepare may add missing top-level data paths; do not rescan/fsync the whole world.
+    let owner = format!("{}:{}", c.server.user, c.server.user);
+    let mut args = vec!["-h", owner.as_str()];
+    let paths: Vec<_> = std::iter::once(c.data())
+        .chain(MUTABLE.iter().chain(PACKS).map(|name| c.data().join(name)))
+        .chain(std::iter::once(
+            c.data().join("keys").join(crate::identity::KEY),
+        ))
+        .collect();
+    for path in &paths {
+        args.push(path.to_str().context("データのパスが不正です")?);
+    }
+    util::run("chown", &args)?;
+    util::run(
+        "chown",
+        &[
+            "-hR",
+            &format!("{}:{}", c.server.user, c.server.user),
+            working(c, id)
+                .to_str()
+                .context("実行領域のパスが不正です")?,
+        ],
+    )?;
+    util::chmod(&working(c, id), 0o700)
+}

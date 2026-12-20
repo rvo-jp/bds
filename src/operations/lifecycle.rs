@@ -4,7 +4,7 @@ use super::{
     state::{ProcessOwner, REBOOT_PENDING, START_PERMIT, ensure_ready},
 };
 use crate::{config::Config, supervisor, util};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     path::PathBuf,
@@ -109,28 +109,11 @@ fn start_wait(c: &Config) -> Result<()> {
             return Ok(());
         }
         if matches!(state.as_str(), "inactive" | "failed") {
-            let recorded = supervisor::status(c)
-                .ok()
-                .filter(|s| !s.invocation.is_empty() && previous.as_ref() != Some(&s.invocation));
-            if let Some(s) = recorded.as_ref().filter(|s| s.pid > 0) {
-                if util::prop(&c.server.unit, "ExecMainStatus")? == "78" {
-                    return Err(
-                        supervisor::ObservationError(anyhow::anyhow!(s.reason.clone())).into(),
-                    );
-                }
-                bail!("BDSを起動できません。診断記録を確認してください")
-            }
-            let reason = recorded
-                .map(|s| s.reason)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| {
-                    "BDSの起動準備を完了できません。サービス状態と診断記録を確認してください".into()
-                });
-            return Err(supervisor::PreparationError(anyhow::anyhow!(reason)).into());
+            return Err(crate::startup::failed_attempt(c, previous.as_deref())?.into());
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    bail!("起動確認が期限を超えました")
+    Err(crate::startup::failed_attempt(c, previous.as_deref())?.into())
 }
 
 pub fn maintenance_notice(c: &Config, message: &str) -> Result<()> {

@@ -6,15 +6,7 @@ use std::path::Path;
 fn main() {
     if let Err(error) = run() {
         eprintln!("bdsctl: {error:#}");
-        std::process::exit(
-            if error.is::<supervisor::ObservationError>()
-                || error.is::<supervisor::PreparationError>()
-            {
-                78
-            } else {
-                1
-            },
-        )
+        std::process::exit(bdsctl::startup::exit_status(&error))
     }
 }
 fn run() -> Result<()> {

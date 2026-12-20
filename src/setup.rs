@@ -17,6 +17,7 @@ pub fn units(c: &Config, binary: &Path, config: &Path) -> Result<BTreeMap<String
     crate::config::valid_absolute(binary)?;
     crate::config::valid_absolute(config)?;
     let exec = format!("{} --config {}", quote(binary), quote(config));
+    let manager_exit = crate::startup::PREVENT_RESTART_EXIT_STATUS;
     let runtime_directory = managed_directory(
         "RuntimeDirectory",
         Path::new("/run"),
@@ -58,7 +59,7 @@ Group=bds
 ExecStartPre=+{exec} start-check
 ExecStart={exec} supervise
 Restart=on-failure
-RestartPreventExitStatus=78
+RestartPreventExitStatus={manager_exit}
 RestartSec={}
 TimeoutStartSec=infinity
 TimeoutStopSec=infinity
