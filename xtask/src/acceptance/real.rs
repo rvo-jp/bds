@@ -94,6 +94,7 @@ pub fn run(binary: &Path, archive: Option<&Path>) -> Result<()> {
         let mut identity = None;
         for cycle in 0..3 {
             f.start()?;
+            let invocation = f.status()?["invocation"].as_str().unwrap().to_owned();
             ensure!(
                 work.join("Dedicated_Server.txt").is_file()
                     && work.join("keys").canonicalize()? == f.data().join("keys").canonicalize()?,
@@ -144,7 +145,6 @@ pub fn run(binary: &Path, archive: Option<&Path>) -> Result<()> {
                 fs::read_to_string(work.join("cache-probe"))? == "retained",
                 "実行コピーのキャッシュを失いました"
             );
-            let invocation = f.status()?["invocation"].as_str().unwrap().to_owned();
             f.stop()?;
             let logs = command::run(cmd!(
                 "journalctl",
