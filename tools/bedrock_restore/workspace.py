@@ -1,32 +1,126 @@
-"""Seed an offline workspace from a completed snapshot, never from a live DB."""
+"""Prepare, lock and publish verified offline copies; never edit a live DB."""
 
 import argparse
+import fcntl
 import hashlib
 import json
+import os
 import shutil
 import stat
 import time
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
-from .filesystem import file_hash
-from .model import require_regular_tree
+from .filesystem import file_hash, save_json, sync_tree
+
+
+def require_offline_path(value):
+    root = Path(value).resolve()
+    if root == Path("/") or any(
+        base == root or base in root.parents
+        for base in (
+            Path("/var/lib/bds").resolve(),
+            Path("/opt/bedrock").resolve(),
+            Path("/etc/bds").resolve(),
+        )
+    ):
+        raise ValueError("Production and backup trees are forbidden")
+    return root
+
+
+def require_regular_tree(path):
+    """Refuse links and cross-copy sharing before an editable database is opened."""
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError("Workspace tree must be an existing, independent directory")
+    for entry in path.rglob("*"):
+        info = entry.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Non-regular or hardlinked workspace entry: {entry}")
+
+
+@dataclass(frozen=True)
+class Workspace:
+    """Verified offline copies; open() holds the shared build/rehearsal lock."""
+
+    root: Path
+
+    @classmethod
+    @contextmanager
+    def open(cls, value):
+        root = require_offline_path(value)
+        if any(
+            not (root / (label + "-verified.json")).is_file()
+            for label in ("source", "baseline")
+        ):
+            raise ValueError("Verified independent-copy markers are required")
+        descriptor = os.open(
+            root / ".restore.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
+        )
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield cls(root)
+        finally:
+            os.close(descriptor)
+
+    def copy(self, name):
+        if name not in ("source-copy", "baseline-copy", "candidate-copy"):
+            raise ValueError("Unknown workspace member")
+        path = self.root / name
+        if path.is_symlink() or path.resolve().parent != self.root:
+            raise ValueError("Workspace member must not redirect elsewhere")
+        return path
+
+    def prepare_candidate(self):
+        for name in ("source-copy", "baseline-copy"):
+            require_regular_tree(self.copy(name))
+        if self.copy("candidate-copy").exists():
+            raise ValueError(
+                "Candidate already exists; retain or remove it explicitly before rebuilding"
+            )
+        if (self.root / "restore-report.json").exists():
+            raise ValueError(
+                "Workspace already has a verification report; use a fresh workspace"
+            )
+
+    def publish_restore(self, result):
+        sync_tree(self.copy("candidate-copy"))
+        save_json(self.root / "restore-report.json", result)
+
+    @contextmanager
+    def rehearsal(self, manager_commit):
+        started = time.monotonic()
+        outcome = self.root / "rehearsal-report.json"
+        result = {"status": "running", "manager_commit": manager_commit}
+        save_json(outcome, result)
+        try:
+            yield result
+        except BaseException as error:
+            save_json(
+                outcome,
+                {
+                    "status": "failed",
+                    "manager_commit": manager_commit,
+                    "error": type(error).__name__ + ": " + str(error),
+                },
+            )
+            raise
+        result["seconds"] = round(time.monotonic() - started, 2)
+        save_json(outcome, result)
 
 
 def seed(workspace, label, snapshot):
     if label not in ("source", "baseline"):
         raise ValueError("Label must be source or baseline")
-    root = Path(workspace).resolve()
+    root = require_offline_path(workspace)
     source = Path(snapshot).resolve(strict=True)
     if (
-        root == Path("/")
-        or (source / "data").is_symlink()
+        (source / "data").is_symlink()
         or (source / "snapshot.json").is_symlink()
     ):
         raise ValueError("Root/link paths cannot be used as snapshot workspace inputs")
-    for forbidden in ("/var/lib/bds", "/opt/bedrock", "/etc/bds"):
-        protected = Path(forbidden).resolve()
-        if root == protected or protected in root.parents:
-            raise ValueError("Workspace cannot be a production/backup tree")
     if root == source or source in root.parents or root in source.parents:
         raise ValueError("Snapshot and workspace must be disjoint")
     metadata_bytes = (source / "snapshot.json").read_bytes()

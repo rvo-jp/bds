@@ -18,8 +18,9 @@ from pathlib import Path
 
 from . import nbt
 from .database import opened, prefix_items
-from .filesystem import file_hash, save_json, workspace_lock
-from .model import guarded_root, read_plan
+from .filesystem import file_hash
+from .model import read_plan
+from .workspace import Workspace
 
 
 def run(*args, timeout=240, check=True):
@@ -58,25 +59,9 @@ def signatures(db, plan, flag_keys):
 def rehearse(workspace, manager, expected_commit):
     if os.geteuid() != 0 or os.uname().sysname != "Linux":
         raise ValueError("Root on Linux required")
-    root = guarded_root(workspace)
-    with workspace_lock(root):
-        started = time.monotonic()
-        outcome = root / "rehearsal-report.json"
-        save_json(outcome, {"status": "running", "manager_commit": expected_commit})
-        try:
-            result = rehearse_locked(root, manager, expected_commit)
-        except BaseException as error:
-            save_json(
-                outcome,
-                {
-                    "status": "failed",
-                    "manager_commit": expected_commit,
-                    "error": type(error).__name__ + ": " + str(error),
-                },
-            )
-            raise
-        result["seconds"] = round(time.monotonic() - started, 2)
-        save_json(outcome, result)
+    with Workspace.open(workspace) as area:
+        with area.rehearsal(expected_commit) as result:
+            result.update(rehearse_locked(area.root, manager, expected_commit))
         print(json.dumps(result), flush=True)
         return result
 

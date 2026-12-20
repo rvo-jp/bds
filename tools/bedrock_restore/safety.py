@@ -15,7 +15,7 @@ import tarfile
 from pathlib import Path
 
 from .filesystem import file_hash, sync_tree
-from .model import require_regular_tree
+from .workspace import require_regular_tree
 
 
 def validate_stop(mode, status, boot, services):

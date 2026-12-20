@@ -13,14 +13,12 @@ from unittest.mock import patch
 import amulet_nbt as n
 import numpy as np
 
-from tools.bedrock_restore import nbt, palettes, rehearsal, shared
+from tools.bedrock_restore import nbt, palettes, rehearsal, shared, workspace
 from tools.bedrock_restore.entities import plan_actors, registry
-from tools.bedrock_restore.filesystem import save_json, workspace_lock
+from tools.bedrock_restore.filesystem import save_json
 from tools.bedrock_restore.model import (
     Region,
     chunk_prefix,
-    guarded_root,
-    require_regular_tree,
 )
 from tools.bedrock_restore.restore import (
     build,
@@ -30,7 +28,7 @@ from tools.bedrock_restore.restore import (
     plan_players,
 )
 from tools.bedrock_restore.safety import validate_stop
-from tools.bedrock_restore.workspace import seed
+from tools.bedrock_restore.workspace import Workspace, require_regular_tree, seed
 
 
 def block(name):
@@ -122,10 +120,65 @@ class Boundaries(unittest.TestCase):
     def test_workspace_excludes_simultaneous_build_or_rehearsal(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
-            with workspace_lock(root):
+            for label in ("source", "baseline"):
+                (root / (label + "-verified.json")).write_text("{}")
+            with Workspace.open(root):
                 with self.assertRaises(BlockingIOError):
-                    with workspace_lock(root):
+                    with Workspace.open(root):
                         pass
+
+    def test_workspace_lock_is_released_after_interruption(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            for label in ("source", "baseline"):
+                (root / (label + "-verified.json")).write_text("{}")
+            with self.assertRaises(KeyboardInterrupt):
+                with Workspace.open(root):
+                    raise KeyboardInterrupt()
+            with Workspace.open(root) as area:
+                self.assertEqual(root.resolve(), area.root)
+
+    def test_candidate_report_requires_durable_independent_copy(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            for label in ("source", "baseline"):
+                (root / (label + "-verified.json")).write_text("{}")
+                (root / (label + "-copy")).mkdir()
+            with Workspace.open(root) as area:
+                area.prepare_candidate()
+                area.copy("candidate-copy").mkdir()
+                with patch.object(
+                    workspace, "sync_tree", side_effect=OSError("sync")
+                ):
+                    with self.assertRaises(OSError):
+                        area.publish_restore({"status": "verified"})
+                self.assertFalse((root / "restore-report.json").exists())
+                area.publish_restore({"status": "verified"})
+                self.assertEqual(
+                    {"status": "verified"},
+                    json.loads((root / "restore-report.json").read_text()),
+                )
+                with self.assertRaises(ValueError):
+                    area.prepare_candidate()
+
+    def test_candidate_preparation_refuses_redirected_or_shared_inputs(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            for label in ("source", "baseline"):
+                (root / (label + "-verified.json")).write_text("{}")
+                (root / (label + "-copy")).mkdir()
+            with Workspace.open(root) as area:
+                original = root / "baseline-copy" / "data"
+                original.write_text("saved")
+                linked = root / "source-copy" / "data"
+                for link in (linked.symlink_to, linked.hardlink_to):
+                    link(original)
+                    with self.assertRaises(ValueError):
+                        area.prepare_candidate()
+                    linked.unlink()
+                area.copy("candidate-copy").symlink_to(root / "baseline-copy")
+                with self.assertRaises(ValueError):
+                    area.prepare_candidate()
 
     def test_negative_floor_and_inclusive_block_columns(self):
         r = Region(-2692, -1892, 533, 1333)
@@ -143,7 +196,8 @@ class Boundaries(unittest.TestCase):
     def test_workspaces_refuse_links_and_production(self):
         for value in ["/var/lib/bds", "/var/lib/bds/backups", "/etc/bds"]:
             with self.assertRaises(ValueError):
-                guarded_root(value)
+                with Workspace.open(value):
+                    pass
         with tempfile.TemporaryDirectory() as name:
             p = Path(name)
             (p / "a").write_bytes(b"world")

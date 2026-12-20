@@ -1,4 +1,4 @@
-"""Explicit bounds and guarded workspace paths for offline restoration."""
+"""Region bounds and explicit player bindings for offline restoration."""
 
 import json
 import math
@@ -70,49 +70,6 @@ def chunk_key(key):
         cx, cz, dimension = struct.unpack_from("<iii", key)
         return cx, cz, dimension, key[12]
     return None
-
-
-def guarded_root(value):
-    root = Path(value).resolve()
-    # A marker alone cannot authorize opening a production or snapshot database.
-    if root == Path("/") or any(
-        p in root.parents or p == root
-        for p in (
-            Path("/var/lib/bds").resolve(),
-            Path("/opt/bedrock").resolve(),
-            Path("/etc/bds").resolve(),
-        )
-    ):
-        raise ValueError("Production and backup trees are forbidden")
-    if (
-        not (root / "source-verified.json").is_file()
-        or not (root / "baseline-verified.json").is_file()
-    ):
-        raise ValueError("Verified independent-copy markers are required")
-    return root
-
-
-def copy_path(root, name):
-    if name not in ("source-copy", "baseline-copy", "candidate-copy"):
-        raise ValueError("Unknown workspace member")
-    path = root / name
-    if path.is_symlink() or path.resolve().parent != root:
-        raise ValueError("Workspace member must not redirect elsewhere")
-    return path
-
-
-def require_regular_tree(path):
-    """Refuse links and cross-copy sharing before an editable database is opened."""
-    import stat
-
-    if path.is_symlink() or not path.is_dir():
-        raise ValueError("Workspace tree must be an existing, independent directory")
-    for entry in path.rglob("*"):
-        info = entry.lstat()
-        if stat.S_ISDIR(info.st_mode):
-            continue
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError(f"Non-regular or hardlinked workspace entry: {entry}")
 
 
 def read_plan(path):

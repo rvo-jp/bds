@@ -1,11 +1,9 @@
-"""Filesystem durability and exclusion for independent offline workspaces."""
+"""Filesystem durability for independent offline copies."""
 
-import fcntl
 import hashlib
 import json
 import os
 import tempfile
-from contextlib import contextmanager
 
 
 def save_json(path, value):
@@ -55,15 +53,3 @@ def sync_tree(root):
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
-
-
-@contextmanager
-def workspace_lock(root):
-    descriptor = os.open(
-        root / ".restore.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
-    )
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
-    finally:
-        os.close(descriptor)

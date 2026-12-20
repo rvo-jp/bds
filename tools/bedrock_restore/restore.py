@@ -13,16 +13,13 @@ import amulet_nbt as n
 from . import nbt, palettes, shared, validation
 from .database import get, opened, prefix_items
 from .entities import plan_actors
-from .filesystem import save_json, sync_tree, workspace_lock
 from .model import (
     Region,
     chunk_key,
     chunk_prefix,
-    copy_path,
-    guarded_root,
     read_plan,
-    require_regular_tree,
 )
+from .workspace import Workspace, require_regular_tree
 
 INVENTORIES = ("Inventory", "Armor", "Offhand", "EnderChestInventory")
 KNOWN_TAGS = {0x2B, 0x2C, 0x2F, 0x31, 0x33, 0x35, 0x36, 0x3A, 0x3F, 0x40, 0x41, 0x77}
@@ -273,29 +270,29 @@ def digest_except(db, excluded):
 
 
 def build(workspace, plan_path):
-    root = guarded_root(workspace)
-    with workspace_lock(root):
-        return build_locked(root, plan_path)
+    with Workspace.open(workspace) as area:
+        area.prepare_candidate()
+        report = build_locked(area, plan_path)
+        area.publish_restore(report)
+        print(
+            json.dumps(
+                {k: v for k, v in report.items() if k not in ("changes", "plan")},
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
+        return report
 
 
-def build_locked(root, plan_path):
+def build_locked(workspace, plan_path):
+    root = workspace.root
     started = time.monotonic()
     plan, region = read_plan(plan_path)
-    source_data = copy_path(root, "source-copy")
-    require_regular_tree(source_data)
+    source_data = workspace.copy("source-copy")
     source = source_data / "worlds" / plan["world"] / "db"
-    baseline_data = copy_path(root, "baseline-copy")
-    require_regular_tree(baseline_data)
+    baseline_data = workspace.copy("baseline-copy")
     baseline = baseline_data / "worlds" / plan["world"] / "db"
-    candidate_data = copy_path(root, "candidate-copy")
-    if candidate_data.exists():
-        raise ValueError(
-            "Candidate already exists; retain or remove it explicitly before rebuilding"
-        )
-    if (root / "restore-report.json").exists():
-        raise ValueError(
-            "Workspace already has a verification report; use a fresh workspace"
-        )
+    candidate_data = workspace.copy("candidate-copy")
     print("Planning chunk changes", flush=True)
     with opened(source) as old, opened(baseline) as current:
         patch, chunks = plan_chunks(old, current, region)
@@ -337,7 +334,6 @@ def build_locked(root, plan_path):
                 raise ValueError("Candidate readback failed")
         if digest_except(db, set(patch)) != outside:
             raise ValueError("Unselected logical data changed")
-    sync_tree(candidate_data)
     with open(plan_path, "rb") as handle:
         plan_sha256 = hashlib.sha256(handle.read()).hexdigest()
     report = {
@@ -358,13 +354,4 @@ def build_locked(root, plan_path):
         "seconds": round(time.monotonic() - started, 2),
         "status": "offline-verified; isolated BDS rehearsal still required",
     }
-    report_path = root / "restore-report.json"
-    save_json(report_path, report)
-    print(
-        json.dumps(
-            {k: v for k, v in report.items() if k not in ("changes", "plan")},
-            ensure_ascii=False,
-        ),
-        flush=True,
-    )
     return report

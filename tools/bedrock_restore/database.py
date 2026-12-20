@@ -4,18 +4,12 @@ from contextlib import contextmanager
 
 import leveldb
 
-from .model import require_regular_tree
+from .workspace import require_offline_path, require_regular_tree
 
 
 @contextmanager
 def opened(path):
-    from pathlib import Path
-
-    resolved = path.resolve(strict=True)
-    for protected in ("/var/lib/bds", "/opt/bedrock", "/etc/bds"):
-        base = Path(protected).resolve()
-        if resolved == base or base in resolved.parents:
-            raise ValueError("Production and snapshot databases must never be opened")
+    require_offline_path(path.resolve(strict=True))
     if path.is_symlink():
         raise ValueError("Database directory must not be a link")
     require_regular_tree(path)
