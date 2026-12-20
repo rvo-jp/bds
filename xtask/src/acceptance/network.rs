@@ -185,7 +185,11 @@ fn ban() -> Result<()> {
         command::run(cmd!("ip", "addr", "add", format!("{ip}/32"), "dev", "lo"))?;
     }
     apply(
-        "table inet acceptance { chain input { type filter hook input priority 0; policy accept; ct state established,related accept; tcp dport 2525 drop; } chain output { type filter hook output priority 0; policy accept; ct state established,related accept; } }",
+        "table inet acceptance {
+ chain input { type filter hook input priority 0; policy accept; ct state established,related accept; tcp dport 2525 drop; }
+ chain output { type filter hook output priority 0; policy accept; ct state established,related accept; }
+}
+",
     )?;
     let listener = TcpListener::bind((server, port))?;
     let receiver = udp(server, port)?;
@@ -562,7 +566,10 @@ fn history() -> Result<()> {
     peers[1].delivered()?;
     apply(&text)?;
     apply(
-        "table inet later_ufw { chain input { type filter hook input priority 0; policy accept; ip6 saddr fd00:bd5::2 meta l4proto { tcp, udp } th dport 19132 drop; } }",
+        "table inet later_ufw {
+ chain input { type filter hook input priority 0; policy accept; ip6 saddr fd00:bd5::2 meta l4proto { tcp, udp } th dport 19132 drop; }
+}
+",
     )?;
     for protocol in ["tcp", "udp"] {
         send(client6, protocol, 19132, true)?;

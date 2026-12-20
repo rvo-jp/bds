@@ -2,6 +2,7 @@ use super::fixture::{self, Fixture, json, save, wait};
 use crate::command::{self, cmd};
 use anyhow::{Context, Result, ensure};
 use bdsctl::util;
+use serde::Serialize;
 use serde_json::json as value;
 use std::{
     fs,
@@ -11,6 +12,20 @@ use std::{
     process::Stdio,
     time::{Duration, Instant},
 };
+
+#[derive(Serialize)]
+struct ResidentMeasurements {
+    resident_pss_kib: u64,
+    idle_cpu_percent_one_core: f64,
+    cpu_sample_seconds: f64,
+    idle_supervisor_wakeups: u64,
+}
+#[derive(Serialize)]
+struct Report<'a> {
+    checks: &'a [String],
+    #[serde(flatten)]
+    resident: ResidentMeasurements,
+}
 
 pub fn run(binary: &std::path::Path, helpers: &std::path::Path) -> Result<()> {
     let mut f = Fixture::new(binary, helpers)?;
@@ -41,12 +56,12 @@ pub fn run(binary: &std::path::Path, helpers: &std::path::Path) -> Result<()> {
         );
         f.check("execution copy is writable and vendor release remains immutable");
         startup(&mut f)?;
-        idle_and_http(&mut f)?;
+        let resident = idle_and_http(&mut f)?;
         let snapshot = maintenance(&mut f)?;
         updates(&mut f, &snapshot)?;
         archives_and_init(&mut f)?;
         stop_error(&mut f)?;
-        Ok(())
+        Ok(resident)
     })();
     if result.is_err() {
         for unit in &f.units {
@@ -57,8 +72,10 @@ pub fn run(binary: &std::path::Path, helpers: &std::path::Path) -> Result<()> {
             }
         }
     }
-    result?;
-    let report = value!({"checks":f.checks});
+    let report = Report {
+        checks: &f.checks,
+        resident: result?,
+    };
     println!("{}", serde_json::to_string_pretty(&report)?);
     if let Some(path) = std::env::var_os("BDS_ACCEPTANCE_REPORT") {
         save(std::path::Path::new(&path), &report)?;
@@ -245,7 +262,7 @@ fn http(f: &Fixture, body: &str) -> Result<String> {
     stream.read_to_string(&mut out)?;
     Ok(out)
 }
-fn idle_and_http(f: &mut Fixture) -> Result<()> {
+fn idle_and_http(f: &mut Fixture) -> Result<ResidentMeasurements> {
     let pids = [
         f.prop("MainPID")?.parse::<u32>()?,
         command::run(cmd!(
@@ -278,9 +295,9 @@ fn idle_and_http(f: &mut Fixture) -> Result<()> {
     let started = Instant::now();
     std::thread::sleep(Duration::from_secs(30));
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
-    let cpu =
-        (ticks(pids[0])? + ticks(pids[1])? - before) as f64 / hz / started.elapsed().as_secs_f64()
-            * 100.0;
+    let seconds = started.elapsed().as_secs_f64();
+    let cpu = (ticks(pids[0])? + ticks(pids[1])? - before) as f64 / hz / seconds * 100.0;
+    let wakeups = voluntary(pids[0])? - switches;
     ensure!(
         pss <= 20 * 1024 && cpu <= 0.1,
         "待機負荷を超えました: {pss}KiB / {cpu}%"
@@ -289,7 +306,7 @@ fn idle_and_http(f: &mut Fixture) -> Result<()> {
         fs::read(f.config.paths.runtime.join("status.json"))? == state
             && fs::metadata(f.config.paths.runtime.join("status.json"))?.modified()? == mtime
             && fs::read(f.data().join("worlds/commands.log"))? == commands
-            && voluntary(pids[0])? == switches,
+            && wakeups == 0,
         "監督が自発的に起床・記録しました"
     );
     f.ctl(&["status"])?;
@@ -298,6 +315,12 @@ fn idle_and_http(f: &mut Fixture) -> Result<()> {
     let child = f.status()?["pid"].as_u64().context("子PIDがありません")?;
     f.ctl(&["console", "close-output"])?;
     std::thread::sleep(Duration::from_millis(100));
+    let before = ticks(pids[0])? + ticks(pids[1])?;
+    std::thread::sleep(Duration::from_millis(200));
+    ensure!(
+        ticks(pids[0])? + ticks(pids[1])? - before <= 1,
+        "標準出力の切断でCPUを使い続けています"
+    );
     command::run(cmd!("kill", "-KILL", child.to_string()))?;
     wait(
         || {
@@ -344,7 +367,12 @@ fn idle_and_http(f: &mut Fixture) -> Result<()> {
         );
     }
     f.check("HTTP authorization, absolute deadlines and connection limits hold under concurrent requests");
-    Ok(())
+    Ok(ResidentMeasurements {
+        resident_pss_kib: pss,
+        idle_cpu_percent_one_core: cpu,
+        cpu_sample_seconds: seconds,
+        idle_supervisor_wakeups: wakeups,
+    })
 }
 fn maintenance(f: &mut Fixture) -> Result<String> {
     let invocation = f.status()?["invocation"].clone();
