@@ -57,6 +57,30 @@ impl Drop for Fixture {
     }
 }
 #[test]
+fn atomic_replacement_preserves_old_links_and_cleans_failed_writes() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let root = f.root.join("atomic");
+    fs::create_dir(&root).unwrap();
+    let target = root.join("target");
+    let previous = root.join("previous");
+    util::atomic(&target, b"previous", 0o600).unwrap();
+    fs::hard_link(&target, &previous).unwrap();
+    util::atomic(&target, b"next", 0o755).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"next");
+    assert_eq!(fs::read(&previous).unwrap(), b"previous");
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    let directory = root.join("directory");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("preserved"), b"existing").unwrap();
+    assert!(util::atomic(&directory, b"cannot replace a directory", 0o644).is_err());
+    assert_eq!(fs::read(directory.join("preserved")).unwrap(), b"existing");
+    assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+}
+#[test]
 fn reject_overlapping_paths() {
     let mut f = Fixture::new();
     f.c.paths.releases = f.c.paths.store.join("releases");

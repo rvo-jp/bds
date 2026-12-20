@@ -20,7 +20,7 @@
 | `installation.rs` / `bundle.rs` | 配布物の照合・短命な設置と更新、失敗時の管理ファイル復旧 |
 | `config.rs` / `setup.rs` | 設定の正本と、その設定から生成するsystemd・操作権限・配置 |
 
-`operations/`内は`lifecycle`（起動停止）、`maintenance`（バックアップ・更新）、`placement`（初回配置）、`restore`（復元）、`recovery`（中断復旧）、`state`（操作記録と共通条件）に分けます。監督のTCP確認・通知はその内部実装です。永続記録の型・ファイル名・権限は担当moduleの`Record<T>`定義へ置きます。
+`operations/`内は`lifecycle`（起動停止）、`maintenance`（バックアップ・更新）、`placement`（初回配置）、`restore`（復元）、`recovery`（中断復旧）、`state`（操作記録と共通条件）に分けます。監督のTCP確認・通知はその内部実装です。永続記録の型・ファイル名・権限は担当moduleの`Record<T>`定義へ置きます。状態記録と管理ファイルの設置は、共通の`util::atomic`で権限設定・同期・原子的置換・失敗時の一時ファイル回収を行います。
 
 実行コピーの配置と起動時の権限設定は`releases.rs`が担当します。非特権での組立と起動前の仕上げを分け、呼出側には可変パスや識別鍵の所有権の知識を持たせません。
 

@@ -47,13 +47,13 @@ pub fn atomic(p: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let parent = p.parent().context("保存先が不正です")?;
     fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(".write-{}", nonce()?));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&tmp)?;
-    f.set_permissions(fs::Permissions::from_mode(mode))?;
     let result = (|| {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&tmp)?;
+        f.set_permissions(fs::Permissions::from_mode(mode))?;
         f.write_all(bytes)?;
         f.sync_all()?;
         fs::rename(&tmp, p)?;

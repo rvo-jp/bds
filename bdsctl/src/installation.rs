@@ -6,8 +6,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     fs,
-    io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -265,7 +264,7 @@ impl Plan {
         let result = (|| {
             for (path, (bytes, mode)) in &self.files {
                 machine.checkpoint()?;
-                replace(path, bytes, *mode)?;
+                util::atomic(path, bytes, *mode)?;
             }
             machine.checkpoint()?;
             machine.output("systemctl", &["daemon-reload"])?;
@@ -276,7 +275,7 @@ impl Plan {
             let restored = (|| -> Result<()> {
                 for (path, old) in previous {
                     if let Some((bytes, mode)) = old {
-                        replace(&path, &bytes, mode)?;
+                        util::atomic(&path, &bytes, mode)?;
                     } else if path.exists() {
                         fs::remove_file(&path)?;
                         fs::File::open(path.parent().unwrap())?.sync_all()?;
@@ -291,29 +290,6 @@ impl Plan {
         Ok(())
     }
 }
-fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
-    let parent = path.parent().context("設置先が不正です")?;
-    fs::create_dir_all(parent)?;
-    let temporary = parent.join(format!(".bdsctl-install-{}", util::nonce()?));
-    let result = (|| -> Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        fs::File::open(parent)?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result
-}
-
 pub fn check(path: &Path, commit: &str) -> Result<Bundle> {
     ensure!(
         cfg!(all(target_os = "linux", target_arch = "x86_64")),
