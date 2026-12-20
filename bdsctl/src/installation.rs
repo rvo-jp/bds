@@ -84,12 +84,19 @@ impl Machine for Native {
         command.args(args);
         self.signals.borrow().configure_child(&mut command);
         let result = command.output()?;
+        let stdout = String::from_utf8(result.stdout)?;
+        // systemctl may return failure for a missing unit even when LoadState is available.
+        let absent = args.len() == 5
+            && program == "systemctl"
+            && args[0] == "show"
+            && args[2..] == ["--property", "LoadState", "--value"]
+            && stdout.trim() == "not-found";
         ensure!(
-            result.status.success(),
+            result.status.success() || absent,
             "{program}が失敗しました: {}",
             String::from_utf8_lossy(&result.stderr)
         );
-        Ok(String::from_utf8(result.stdout)?.trim().into())
+        Ok(stdout.trim().into())
     }
     fn prepare(&self, config: &Config) -> Result<()> {
         crate::setup::directories(config)
