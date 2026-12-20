@@ -6,12 +6,12 @@ use super::{
 };
 use crate::state::Record;
 use crate::{
-    config::{Config, identifier, properties},
+    config::{Config, identifier},
     releases, util,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::fs;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct InitialPlacement {
@@ -55,7 +55,6 @@ pub(crate) fn finish_placement(c: &Config) -> Result<()> {
     releases::prepare(c, &tx.release)?;
     chown_data(c)?;
     releases::activate(c, &tx.release)?;
-    super::legacy::PLAN.remove(c)?;
     PLACEMENT.remove(c)?;
     Ok(())
 }
@@ -93,102 +92,6 @@ pub(crate) fn ensure_empty_destination(c: &Config) -> Result<()> {
         }
     }
     Ok(())
-}
-
-pub fn import_legacy(c: &Config, source: &Path) -> Result<()> {
-    let _lock = crate::state::lock(c, 0)?;
-    no_pending_reboot(c)?;
-    ensure_stopped(c)?;
-    ensure!(!TRANSACTION.exists(c), "中断した操作を先に復旧してください");
-    if PLACEMENT.exists(c) {
-        return finish_placement(c);
-    }
-    ensure_empty_destination(c)?;
-    ensure!(
-        !source.join(".server.stdin").exists(),
-        "移行元が稼働中、またはFIFOが残っています"
-    );
-    let temporary = c.paths.store.join(format!(".legacy-{}", util::nonce()?));
-    let _cleanup = util::CleanupDir(temporary.clone());
-    let directory = if source.is_dir() {
-        source.to_path_buf()
-    } else {
-        fs::create_dir(&temporary)?;
-        let file = fs::File::open(source)?;
-        ensure!(
-            source.extension().is_some_and(|x| x == "gz"),
-            "旧バックアップはtar.gz形式にしてください"
-        );
-        let reader = flate2::read::GzDecoder::new(file);
-        let mut archive = tar::Archive::new(reader);
-        let mut total = 0u64;
-        for entry in archive.entries()? {
-            let mut entry = entry?;
-            let p = entry.path()?.to_path_buf();
-            crate::snapshots::safe_relative(&p)?;
-            ensure!(
-                p.starts_with("server") || p == Path::new("metadata.json"),
-                "旧バックアップの構造が不正です"
-            );
-            let kind = entry.header().entry_type();
-            ensure!(
-                kind.is_file() || kind.is_dir(),
-                "リンク・特殊ファイルは移行しません"
-            );
-            total = total
-                .checked_add(entry.size())
-                .context("サイズが不正です")?;
-            util::reserve(c, total)?;
-            entry.unpack_in(&temporary)?;
-        }
-        temporary.join("server")
-    };
-    let version = super::legacy::installed_version(&directory)?;
-    super::legacy::verify_source(c, &directory, &version)?;
-    let stage = c.paths.store.join(format!(".import-{}", util::nonce()?));
-    fs::create_dir(&stage)?;
-    let cleanup = util::CleanupDir(stage.clone());
-    for key in releases::MUTABLE {
-        let from = directory.join(key);
-        if from.is_dir() {
-            util::copy_tree(&from, &stage.join(key))?;
-        } else if from.is_file() {
-            ensure!(
-                !fs::symlink_metadata(&from)?.file_type().is_symlink(),
-                "リンクは移行できません"
-            );
-            fs::copy(&from, stage.join(key))?;
-        }
-    }
-    for key in releases::PACKS {
-        fs::create_dir_all(stage.join(key))?;
-        let from = directory.join(key);
-        if !from.exists() {
-            continue;
-        }
-        for entry in fs::read_dir(&from)? {
-            let entry = entry?;
-            let vendor = c
-                .paths
-                .releases
-                .join(&version)
-                .join(key)
-                .join(entry.file_name());
-            if !vendor.exists() {
-                util::copy_tree(&entry.path(), &stage.join(key).join(entry.file_name()))?;
-            }
-        }
-    }
-    let props = properties(&stage.join("server.properties"))?;
-    ensure!(
-        props
-            .get("transport")
-            .map(String::as_str)
-            .unwrap_or("nethernet")
-            == "nethernet",
-        "旧RakNet設定を先に整理してください"
-    );
-    publish_initial_data(c, version, cleanup)
 }
 
 /// Sync data and its parent before publishing the resumable checkpoint.

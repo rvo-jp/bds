@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Routine upgrades only. Initial migration uses apply.sh after an explicit stop.
+# Routine upgrades only. Fresh installation and manual reinstall use apply.sh while stopped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $# = 3 ]] || { echo 'Usage: deploy/upgrade.sh SSH_HOST BUNDLE_DIR COMMIT' >&2; exit 1; }

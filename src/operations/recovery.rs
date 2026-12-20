@@ -72,13 +72,7 @@ fn cleanup_staging(c: &Config) -> Result<()> {
     for (root, prefixes) in [
         (
             c.paths.store.clone(),
-            vec![
-                ".restore-",
-                ".import-",
-                ".legacy-",
-                ".recovery-",
-                ".engine-",
-            ],
+            vec![".restore-", ".import-", ".recovery-", ".engine-"],
         ),
         (c.snapshots(), vec![".partial-"]),
         (c.paths.releases.clone(), vec![".recovery-"]),

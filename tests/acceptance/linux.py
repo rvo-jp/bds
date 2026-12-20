@@ -449,70 +449,7 @@ allowed_users = ["3333333333333333333"]
         assert restoring('import-package',root/'unsafe.tar.zst',ok=False).returncode
         assert not (recovery/'store/data').exists()
         check('tampered and symlink-containing recovery archives are rejected before publication')
-        # Initial import retries use a durable record, not deletion of existing data.
-        imported=root/'imported';old=root/'old';(old/'worlds').mkdir(parents=True)
-        (old/'worlds/data').write_text('import-world');(old/'server.properties').write_text(f'transport=nethernet\nserver-port={server_port}\n');(old/'.installed-version').write_text('1.2.3.4')
-        cached=imported/'releases/1.2.3.4';cached.mkdir(parents=True);shutil.copy2(fake,cached/'bedrock_server')
-        (cached/'release.json').write_text(json.dumps({'id':'1.2.3.4','url':'fixture','sha256':'fixture'}))
-        import_config=root/'import-config.toml';text=(root/'config.toml').read_text()
-        for name in ['store','releases','runtime','diagnostics','discord']:text=text.replace(f'{root}/{name}"',f'{imported}/{name}"')
-        import_config.write_text(text)
-        def importing(*args,ok=True):return run(binary,'--config',import_config,*args,ok=ok)
-        (cached/'behavior_packs/vanilla').mkdir(parents=True)
-        (cached/'behavior_packs/vanilla/kept.json').write_text('vendor')
-        (cached/'behavior_packs/vanilla/deleted.json').write_text('vendor')
-        (old/'behavior_packs/vanilla').mkdir(parents=True);(old/'behavior_packs/vanilla/kept.json').write_text('vendor')
-        assert importing('import-legacy',old,ok=False).returncode
-        assert not (imported/'store/data').exists() and not (imported/'releases/current').exists() and not (imported/'store/state/import.json').exists()
-        shutil.rmtree(old/'behavior_packs/vanilla')
-        assert importing('import-legacy',old,ok=False).returncode
-        assert not (imported/'store/data').exists() and not (imported/'store/state/import.json').exists()
-        shutil.copytree(cached/'behavior_packs/vanilla',old/'behavior_packs/vanilla')
-        check('legacy import refuses removed vendor files and entire packs before publishing any data')
-        reference=imported/'releases/1.2.3.3';(reference/'behavior_packs/vanilla').mkdir(parents=True)
-        (reference/'release.json').write_text(json.dumps({'id':'1.2.3.3','url':'fixture','sha256':'previous'}))
-        (reference/'behavior_packs/vanilla/obsolete.json').write_text('old official bytes')
-        obsolete=old/'behavior_packs/vanilla/obsolete.json';obsolete.write_text('old official bytes')
-        custom=old/'behavior_packs/custom';custom.mkdir();(custom/'manifest.json').write_text('custom addon remains')
-        # Preparation neither requires a stopped unit nor modifies the source/world.
-        run('systemctl','start',unit);invocation=status()['invocation']
-        importing('prepare-legacy',old,'1.2.3.3')
-        plan=imported/'store/state/legacy-plan.json'
-        assert len(json.loads(plan.read_text())['extras'])==1 and status()['invocation']==invocation
-        assert not (imported/'store/data').exists() and obsolete.read_text()=='old official bytes'
-        run('systemctl','stop',unit)
-        check('legacy preparation verifies historical leftovers while Minecraft stays running')
-        # A changed/removed planned extra or an unplanned addition still blocks publication.
-        for action in ['changed','missing','added','current-changed','current-missing']:
-            if action=='changed':obsolete.write_text('unknown changed content')
-            elif action=='missing':obsolete.unlink()
-            elif action=='added':(obsolete.parent/'unapproved.json').write_text('unknown')
-            elif action=='current-changed':(obsolete.parent/'kept.json').write_text('modified')
-            else:(obsolete.parent/'kept.json').unlink()
-            assert importing('import-legacy',old,ok=False).returncode
-            assert not (imported/'store/data').exists() and not (imported/'releases/current').exists()
-            obsolete.write_text('old official bytes');(obsolete.parent/'kept.json').write_text('vendor')
-            (obsolete.parent/'unapproved.json').unlink(missing_ok=True)
-        check('legacy import rechecks planned leftovers and rejects subsequent source changes')
-        # Fail ownership after publication to exercise durable finalization separately.
-        import_config.write_text(text.replace(f'user = "{user}"',f'user = "bds-missing-{token}"'))
-        result=importing('import-legacy',old,ok=False);assert result.returncode and (imported/'store/state/import.json').exists()
-        assert (imported/'store/data/worlds/data').read_text()=='import-world'
-        assert importing('restart',ok=False).returncode
-        import_config.write_text(text);importing('import-legacy',old)
-        assert not (imported/'store/state/import.json').exists();assert os.readlink(imported/'releases/current')=='1.2.3.4'
-        assert (old/'worlds/data').read_text()=='import-world' and obsolete.read_text()=='old official bytes'
-        assert not (imported/'store/data/behavior_packs/vanilla').exists() and not plan.exists()
-        assert (imported/'store/data/behavior_packs/custom/manifest.json').read_text()=='custom addon remains'
-        check('historical leftovers are excluded, custom addons preserved and the source remains unchanged')
-        check('failed initial import retries safely without deleting destination or changing source')
-        # Simulate power loss just before data publication, then after activation.
-        stage=imported/'store/.import-interrupted';(imported/'store/data').rename(stage);(imported/'releases/current').unlink()
-        marker=imported/'store/state/import.json';record={'release':'1.2.3.4','stage':stage.name};marker.write_text(json.dumps(record))
-        importing('recover');assert (imported/'store/data/worlds/data').read_text()=='import-world';assert not marker.exists()
-        marker.write_text(json.dumps(record));importing('recover');assert not marker.exists()
-        check('initial import recovers interruption before publication and after activation')
-        # New initialization shares the same durable publication as both import paths.
+        # Fresh initialization and archive import share durable publication.
         initialized=root/'initialized';cached=initialized/'releases/1.2.3.4';cached.mkdir(parents=True)
         shutil.copy2(fake,cached/'bedrock_server');(cached/'release.json').write_text(json.dumps({'id':'1.2.3.4','url':'fixture','sha256':'fixture'}))
         (cached/'world_templates').write_text('fail after data publication')
@@ -526,7 +463,12 @@ allowed_users = ["3333333333333333333"]
         assert result.returncode and marker.exists() and (initialized/'store/data').is_dir() and not (initialized/'releases/current').exists()
         # Keep an administrator's edits across retries, without checking a newer release.
         preserved=initialized/'store/data/worlds/preserved';preserved.write_text('retain initialized data')
-        (cached/'world_templates').unlink();init_version('offline')
+        (cached/'world_templates').unlink()
+        # Ownership failure must also retain the checkpoint and administrator edits.
+        init_config.write_text(text.replace(f'user = "{user}"',f'user = "bds-missing-{token}"'))
+        assert init_version('offline',ok=False).returncode and marker.exists()
+        assert preserved.read_text()=='retain initialized data'
+        init_config.write_text(text);init_version('offline')
         assert not marker.exists() and os.readlink(initialized/'releases/current')=='1.2.3.4' and preserved.read_text()=='retain initialized data'
         assert initializing('init',ok=False).returncode
         check('interrupted init resumes through its durable checkpoint without downloads or overwrites')

@@ -1,6 +1,7 @@
 /target/
 /dist/
 /.vscode/
+/.ruff_cache/
 .DS_Store
 Icon?
 # Secrets and server data never belong in the source repository.

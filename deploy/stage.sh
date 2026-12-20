@@ -26,4 +26,4 @@ remote=$(ssh "${ssh_options[@]}" "$host" 'mktemp -d /var/tmp/bdsctl-deploy-XXXXX
 scp -O -l "${BDS_SCP_KBIT:-1024}" "${ssh_options[@]}" "$temporary/bdsctl-linux-x86_64.tar.gz" "$host:$remote/"
 ssh "${ssh_options[@]}" "$host" "tar -xzf '$remote/bdsctl-linux-x86_64.tar.gz' -C '$remote'"
 git show "$commit:deploy/install.sh" | ssh "${ssh_options[@]}" "$host" "sh -s -- --check '$remote/bdsctl-linux-x86_64' '$commit'"
-printf '\n%s\n' "配置・検証済み: $remote/bdsctl-linux-x86_64" "コミット: $commit" 'サービスと設定は変更していません。初回移行はdeploy/apply.sh、通常更新はdeploy/upgrade.shで適用してください。'
+printf '\n%s\n' "配置・検証済み: $remote/bdsctl-linux-x86_64" "コミット: $commit" 'サービスと設定は変更していません。新規設置はdeploy/apply.sh、通常更新はdeploy/upgrade.shで適用してください。'

@@ -21,7 +21,7 @@ for command in systemctl install rsync zstd getent useradd groupadd usermod chow
     command -v "$command" >/dev/null || { echo "$command が必要です" >&2; exit 1; }
 done
 if ! "$preflight"; then
-for unit in bds.service bds-discord.service bds-discord-control.service bds-player-notify.service bds-backup.service bds-update.service bds-control-restart.service bds-control-reboot.service bds-discord-restart.service bds-discord-reboot.service bds-daily.service bds-update-check.service bds-backup.timer bds-update.timer bds-daily.timer bds-update-check.timer; do
+for unit in bds.service bds-discord.service bds-discord-restart.service bds-discord-reboot.service bds-daily.service bds-update.service bds-daily.timer bds-update.timer; do
     if load=$(systemctl show "$unit" --property=LoadState --value 2>/dev/null); then :; elif [ "$load" != not-found ]; then echo "$unit の状態を取得できません" >&2; exit 1; fi
     [ "$load" != not-found ] || continue
     state=$(systemctl show "$unit" --property=ActiveState --value)
@@ -40,7 +40,7 @@ trap 'rm -rf "$staging"' EXIT
 trap 'exit 130' HUP INT TERM
 "$artifact_dir/bdsctl" generate-units "$staging" /usr/local/bin/bdsctl
 # Never follow an existing mask/link when installing or saving the previous files.
-files="/usr/local/bin/bdsctl /usr/local/share/bdsctl/BUILD.json /etc/polkit-1/rules.d/50-bds-discord.rules /etc/systemd/system/bds-update-check.timer /etc/systemd/system/bds-update-check.service"
+files="/usr/local/bin/bdsctl /usr/local/share/bdsctl/BUILD.json /etc/polkit-1/rules.d/50-bds-discord.rules"
 for source in "$staging/"*.service "$staging/"*.timer; do files="$files /etc/systemd/system/$(basename "$source")"; done
 for target in $files; do
     [ ! -L "$target" ] || { echo "$target はリンクです。管理者が配置を確認してください" >&2; exit 1; }
@@ -74,10 +74,6 @@ mv /usr/local/bin/bdsctl.new /usr/local/bin/bdsctl
 install -m 0644 "$artifact_dir/BUILD.json" /usr/local/share/bdsctl/BUILD.json
 install -m 0644 "$staging/"*.service "$staging/"*.timer /etc/systemd/system/
 install -m 0644 "$staging/50-bds-discord.rules" /etc/polkit-1/rules.d/50-bds-discord.rules
-if [ -f /etc/systemd/system/bds-update-check.timer ]; then
-    systemctl disable bds-update-check.timer
-fi
-rm -f /etc/systemd/system/bds-update-check.timer /etc/systemd/system/bds-update-check.service
 systemctl daemon-reload
 committed=true
 printf '%s\n' 'インストール完了。サービスの起動・有効化は行っていません。'
