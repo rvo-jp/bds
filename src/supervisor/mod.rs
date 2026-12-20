@@ -704,7 +704,6 @@ pub fn run(c: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
     #[test]
     fn old_status_without_phase_is_readable_but_unknown_phase_is_rejected() {
         let mut value = serde_json::to_value(Status::default()).unwrap();
