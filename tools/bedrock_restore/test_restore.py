@@ -56,6 +56,13 @@ class DB(dict):
         return ((k, v) for k, v in sorted(self.items()) if start <= k <= end)
 
 
+def empty_workspace(root):
+    """Synthetic copies for lock, path and publication tests."""
+    for label in ("source", "baseline"):
+        (root / (label + "-verified.json")).write_text("{}")
+        (root / (label + "-copy")).mkdir()
+
+
 def actor(db, ident, x, z, kind="minecraft:cow", dimension=0, links=()):
     raw_id = struct.pack(">Q", ident)
     key = b"actorprefix" + raw_id
@@ -82,8 +89,7 @@ class Boundaries(unittest.TestCase):
     def test_failed_rehearsal_cannot_leave_an_old_success(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
-            for label in ["source", "baseline"]:
-                (root / (label + "-verified.json")).write_text("{}")
+            empty_workspace(root)
             outcome = root / "rehearsal-report.json"
             for error in [ValueError("validation failed"), KeyboardInterrupt()]:
                 save_json(outcome, {"status": "passed"})
@@ -120,8 +126,7 @@ class Boundaries(unittest.TestCase):
     def test_workspace_excludes_simultaneous_build_or_rehearsal(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
-            for label in ("source", "baseline"):
-                (root / (label + "-verified.json")).write_text("{}")
+            empty_workspace(root)
             with Workspace.open(root):
                 with self.assertRaises(BlockingIOError):
                     with Workspace.open(root):
@@ -130,8 +135,7 @@ class Boundaries(unittest.TestCase):
     def test_workspace_lock_is_released_after_interruption(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
-            for label in ("source", "baseline"):
-                (root / (label + "-verified.json")).write_text("{}")
+            empty_workspace(root)
             with self.assertRaises(KeyboardInterrupt):
                 with Workspace.open(root):
                     raise KeyboardInterrupt()
@@ -141,9 +145,7 @@ class Boundaries(unittest.TestCase):
     def test_candidate_report_requires_durable_independent_copy(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
-            for label in ("source", "baseline"):
-                (root / (label + "-verified.json")).write_text("{}")
-                (root / (label + "-copy")).mkdir()
+            empty_workspace(root)
             with Workspace.open(root) as area:
                 area.prepare_candidate()
                 area.copy("candidate-copy").mkdir()
@@ -164,9 +166,7 @@ class Boundaries(unittest.TestCase):
     def test_candidate_preparation_refuses_redirected_or_shared_inputs(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
-            for label in ("source", "baseline"):
-                (root / (label + "-verified.json")).write_text("{}")
-                (root / (label + "-copy")).mkdir()
+            empty_workspace(root)
             with Workspace.open(root) as area:
                 original = root / "baseline-copy" / "data"
                 original.write_text("saved")
