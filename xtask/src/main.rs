@@ -7,13 +7,14 @@ use std::path::Path;
 fn main() {
     if let Err(error) = run() {
         eprintln!("xtask: {error:#}");
-        std::process::exit(1);
+        std::process::exit(command::exit_code());
     }
 }
 fn run() -> Result<()> {
     if let Some(result) = acceptance::helper() {
         return result;
     }
+    let _interrupts = command::interrupts()?;
     let args: Vec<_> = std::env::args().skip(1).collect();
     let Some(action) = args.first().map(String::as_str) else {
         help();
