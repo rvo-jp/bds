@@ -175,6 +175,7 @@ fn update_versions_are_compared_numerically_without_downgrading() {
 #[test]
 fn confirmation_owner_expiry_cancel_and_replay() {
     let mut f = Fixture::new();
+    f.c.discord.enabled = true;
     f.c.discord.application_id = "1".into();
     f.c.discord.guild_id = "2".into();
     f.c.discord.allowed_roles = vec!["3".into()];
@@ -197,17 +198,11 @@ fn confirmation_owner_expiry_cancel_and_replay() {
 #[test]
 fn unknown_dispatched_job_survives_restart_without_redispatch() {
     let mut f = Fixture::new();
+    f.c.discord.enabled = true;
     f.c.discord.application_id = "1".into();
     f.c.discord.guild_id = "2".into();
     f.c.discord.allowed_users = vec!["4".into()];
-    let j = discord::Job {
-        id: "nonce".into(),
-        user: "4".into(),
-        kind: discord::Action::Restart,
-        phase: discord::JobPhase::Dispatched,
-        created: 0,
-        boot: util::boot(),
-    };
+    let j = json!({"id":"nonce","user":"4","kind":"restart","phase":"dispatched","created":0,"boot":util::boot()});
     util::json(&f.c.paths.discord_state.join("job.json"), &j, 0o600).unwrap();
     let v = json!({"application_id":"1","guild_id":"2","member":{"user":{"id":"4"}},"type":2,"data":{"name":"reboot"}});
     let (response, launch) = discord::handle(&f.c, &v).unwrap();
@@ -438,6 +433,7 @@ fn old_snapshot_metadata_remains_readable_as_manual() {
 #[test]
 fn discord_explains_maintenance_without_creating_a_job() {
     let mut f = Fixture::new();
+    f.c.discord.enabled = true;
     f.c.discord.application_id = "1".into();
     f.c.discord.guild_id = "2".into();
     f.c.discord.allowed_users = vec!["4".into()];
@@ -548,6 +544,7 @@ fn operation_records_keep_the_existing_wire_format_and_reject_unknown_states() {
 #[test]
 fn corrupt_discord_job_is_not_overwritten_by_a_new_request() {
     let mut f = Fixture::new();
+    f.c.discord.enabled = true;
     f.c.discord.application_id = "1".into();
     f.c.discord.guild_id = "2".into();
     f.c.discord.allowed_users = vec!["4".into()];

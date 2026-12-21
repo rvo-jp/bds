@@ -442,9 +442,9 @@ fn maintenance(f: &mut Fixture) -> Result<String> {
     );
     f.check("capacity preflight fails before announcements, stop and transaction publication");
     copy_failures(f)?;
-    let job = value!({"id":util::nonce()?,"user":"3333333333333333333","kind":"restart","phase":"dispatched","created":util::now(),"boot":util::boot()});
+    discord_revocation(f)?;
+    confirm_restart(&f.config)?;
     let jobfile = f.config.paths.discord_state.join("job.json");
-    save(&jobfile, &job)?;
     f.own(&jobfile)?;
     fs::set_permissions(&jobfile, fs::Permissions::from_mode(0o600))?;
     use std::os::unix::process::CommandExt;
@@ -504,6 +504,65 @@ fn maintenance(f: &mut Fixture) -> Result<String> {
     );
     f.check("offline backup, independent restore and portable export complete through the operation interface");
     Ok(sid)
+}
+
+fn confirm_restart(config: &bdsctl::config::Config) -> Result<()> {
+    let mut config = config.clone();
+    // Each previous operation has a known final receipt; avoid waiting for its cooldown.
+    config.discord.cooldown_seconds = 0;
+    let mut request = value!({"application_id":config.discord.application_id,"guild_id":config.discord.guild_id,"member":{"user":{"id":"3333333333333333333"},"roles":config.discord.allowed_roles},"type":2,"data":{"name":"restart"}});
+    let (prompt, _) = bdsctl::discord::handle(&config, &request)?;
+    let custom = prompt["data"]["components"][0]["components"][0]["custom_id"]
+        .as_str()
+        .context("再起動の確認がありません")?;
+    request["type"] = value!(3);
+    request["data"] = value!({"custom_id":custom});
+    ensure!(
+        bdsctl::discord::handle(&config, &request)?.1.is_some(),
+        "再起動の確認が受理されません"
+    );
+    Ok(())
+}
+
+fn discord_revocation(f: &mut Fixture) -> Result<()> {
+    let invocation = f.status()?["invocation"].clone();
+    let commands = fs::read(f.data().join("worlds/commands.log"))?;
+    for change in ["disabled", "user", "role"] {
+        let mut receiver = f.config.clone();
+        if change == "role" {
+            receiver.discord.allowed_users.clear();
+            receiver.discord.allowed_roles = vec!["4444444444444444444".into()];
+        }
+        confirm_restart(&receiver)?;
+        let mut current = receiver.clone();
+        match change {
+            "disabled" => current.discord.enabled = false,
+            "user" => current.discord.allowed_users = vec!["5555555555555555555".into()],
+            "role" => current.discord.allowed_roles = vec!["5555555555555555555".into()],
+            _ => unreachable!(),
+        }
+        let config = f.root.join("revoked-discord.toml");
+        fs::write(&config, toml::to_string_pretty(&current)?)?;
+        let rejected = command::output(cmd!(
+            &f.binary,
+            "--isolated-config",
+            config,
+            "discord-job",
+            "restart"
+        ))?;
+        ensure!(
+            !rejected.status.success() && rejected.stderr.contains("認可設定"),
+            "{change}: 取り消した権限で再起動できました"
+        );
+        ensure!(
+            f.status()?["invocation"] == invocation
+                && fs::read(f.data().join("worlds/commands.log"))? == commands
+                && json(&f.config.state().join("discord-outcome.json"))?["phase"] == "failed",
+            "{change}: 認可拒否がBDSに影響したか、確定した結果がありません"
+        );
+    }
+    f.check("root Discord jobs reject disabled or revoked user/role policies without touching BDS");
+    Ok(())
 }
 fn copy_failures(f: &mut Fixture) -> Result<()> {
     let bin = f.root.join("copy-bin");

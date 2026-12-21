@@ -61,6 +61,40 @@ pub struct Job {
     pub phase: JobPhase,
     pub created: u64,
     pub boot: String,
+    #[serde(default)]
+    authorization: Option<AuthorizationPolicy>,
+}
+// Bind a confirmation to the receiver's policy. The root job loads current
+// settings independently, including changes the resident receiver has not seen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct AuthorizationPolicy {
+    application_id: String,
+    public_key: String,
+    guild_id: String,
+    allowed_users: Vec<String>,
+    allowed_roles: Vec<String>,
+}
+impl AuthorizationPolicy {
+    fn current(c: &Config) -> Self {
+        fn ids(values: &[String]) -> Vec<String> {
+            let mut values = values.to_vec();
+            values.sort();
+            values.dedup();
+            values
+        }
+        Self {
+            application_id: c.discord.application_id.clone(),
+            public_key: c.discord.public_key.clone(),
+            guild_id: c.discord.guild_id.clone(),
+            allowed_users: ids(&c.discord.allowed_users),
+            allowed_roles: ids(&c.discord.allowed_roles),
+        }
+    }
+}
+impl Job {
+    fn authorized(&self, c: &Config) -> bool {
+        c.discord.enabled && self.authorization.as_ref() == Some(&AuthorizationPolicy::current(c))
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Outcome {
@@ -80,7 +114,8 @@ fn message(text: &str) -> Value {
     json!({"type":4,"data":{"content":text,"flags":64,"allowed_mentions":{"parse":[]}}})
 }
 pub fn authorized(c: &Config, v: &Value) -> bool {
-    v["application_id"].as_str() == Some(&c.discord.application_id)
+    c.discord.enabled
+        && v["application_id"].as_str() == Some(&c.discord.application_id)
         && v["guild_id"].as_str() == Some(&c.discord.guild_id)
         && (v["member"]["user"]["id"]
             .as_str()
@@ -192,6 +227,7 @@ pub fn handle(c: &Config, v: &Value) -> Result<(Value, Option<Job>)> {
             phase: JobPhase::Confirm,
             created: util::now(),
             boot: util::boot(),
+            authorization: Some(AuthorizationPolicy::current(c)),
         };
         save(c, &j)?;
         let label = kind.label();
@@ -219,6 +255,14 @@ pub fn handle(c: &Config, v: &Value) -> Result<(Value, Option<Job>)> {
         }
         if !matches!(parts[2], "yes" | "no") {
             return Ok((message("確認内容が不正です。"), None));
+        }
+        if parts[2] == "yes" && !j.authorized(c) {
+            j.phase = JobPhase::Cancelled;
+            save(c, &j)?;
+            return Ok((
+                json!({"type":7,"data":{"content":"認可設定が変更されたため、操作を取り消しました。もう一度コマンドを実行してください。","components":[],"allowed_mentions":{"parse":[]}}}),
+                None,
+            ));
         }
         j.phase = if parts[2] == "yes" {
             JobPhase::Dispatched
@@ -320,13 +364,13 @@ fn supervisor_notify() -> Result<()> {
 pub fn execute(c: &Config, kind: &str) -> Result<()> {
     util::root()?;
     let kind: Action = kind.parse()?;
+    execute_job(c, kind, || kind.execute(c))
+}
+fn execute_job(c: &Config, kind: Action, perform: impl FnOnce() -> Result<()>) -> Result<()> {
     let _lock = util::Lock::acquire(&c.state().join("discord-job.lock"), 0)?;
     let j: Job = util::read_json(&job_path(c))?;
     ensure!(
-        j.phase == JobPhase::Dispatched
-            && j.kind == kind
-            && j.boot == util::boot()
-            && util::now().saturating_sub(j.created) <= DISPATCH_SECONDS,
+        j.phase == JobPhase::Dispatched && j.kind == kind && j.boot == util::boot(),
         "実行待ちの操作がありません"
     );
     if OUTCOME.exists(c) {
@@ -335,14 +379,25 @@ pub fn execute(c: &Config, kind: &str) -> Result<()> {
             .context("操作結果の記録が不正です。再実行しません")?;
         ensure!(o.id != j.id, "この操作は既に受け付けています");
     }
+    let authorized = j.authorized(c);
     let mut o = Outcome {
         id: j.id,
         phase: OutcomePhase::Running,
         boot: util::boot(),
         message: String::new(),
     };
-    OUTCOME.save(c, &o)?;
-    let result = kind.execute(c);
+    let result = if authorized {
+        ensure!(
+            util::now().saturating_sub(j.created) <= DISPATCH_SECONDS,
+            "実行待ちの操作がありません"
+        );
+        OUTCOME.save(c, &o)?;
+        perform()
+    } else {
+        Err(anyhow::anyhow!(
+            "Discord受付が無効か、受付時の認可設定と一致しません"
+        ))
+    };
     o.phase = if result.is_ok() {
         if kind == Action::Reboot {
             OutcomePhase::RebootRequested
@@ -352,7 +407,9 @@ pub fn execute(c: &Config, kind: &str) -> Result<()> {
     } else {
         OutcomePhase::Failed
     };
-    o.message = if result.is_ok() {
+    o.message = if !authorized {
+        "認可設定が変更されたため、操作を取り消しました。管理者に確認してください。"
+    } else if result.is_ok() {
         if kind == Action::Reboot {
             "OS再起動を要求しました。"
         } else {
@@ -384,6 +441,170 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use std::io::Read;
+
+    struct JobFixture {
+        c: Config,
+        request: Value,
+        _cleanup: util::CleanupDir,
+    }
+    impl JobFixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("bds-discord-{}", util::nonce().unwrap()));
+            let mut c = Config::default();
+            c.paths.store = root.join("store");
+            c.paths.discord_state = root.join("discord");
+            c.paths.webhook_file = root.join("no-webhook");
+            c.discord.enabled = true;
+            c.discord.application_id = "1".into();
+            c.discord.guild_id = "2".into();
+            c.discord.public_key =
+                hex::encode(SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes());
+            c.discord.allowed_users = vec!["4".into()];
+            c.discord.allowed_roles = vec!["3".into()];
+            let request = json!({"type":2,"application_id":"1","guild_id":"2","member":{"user":{"id":"4"},"roles":[]},"data":{"name":"reboot"}});
+            Self {
+                c,
+                request,
+                _cleanup: util::CleanupDir(root),
+            }
+        }
+        fn dispatch(&self) {
+            handle(&self.c, &self.request).unwrap();
+            let j = pending(&self.c).unwrap().unwrap();
+            let mut confirm = self.request.clone();
+            confirm["type"] = json!(3);
+            confirm["data"] = json!({"custom_id":format!("bds:{}:yes", j.id)});
+            assert!(handle(&self.c, &confirm).unwrap().1.is_some());
+        }
+    }
+
+    #[test]
+    fn authorization_changes_never_execute_and_record_a_final_result() {
+        for kind in Action::ALL {
+            for change in ["disabled", "user", "role", "application", "guild", "key"] {
+                let mut f = JobFixture::new();
+                f.request["data"]["name"] = json!(kind.as_str());
+                if change == "role" {
+                    f.c.discord.allowed_users.clear();
+                    f.request["member"]["roles"] = json!(["3"]);
+                }
+                f.dispatch();
+                let mut current = f.c.clone();
+                match change {
+                    "disabled" => current.discord.enabled = false,
+                    "user" => current.discord.allowed_users = vec!["5".into()],
+                    "role" => current.discord.allowed_roles = vec!["5".into()],
+                    "application" => current.discord.application_id = "5".into(),
+                    "guild" => current.discord.guild_id = "5".into(),
+                    "key" => {
+                        current.discord.public_key =
+                            hex::encode(SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes())
+                    }
+                    _ => unreachable!(),
+                }
+                let path = current.paths.store.parent().unwrap().join("current.toml");
+                fs::write(&path, toml::to_string(&current).unwrap()).unwrap();
+                let current = Config::load_isolated(&path).unwrap();
+                let invoked = std::cell::Cell::new(false);
+                let result = execute_job(&current, *kind, || {
+                    invoked.set(true);
+                    Ok(())
+                });
+                assert!(!invoked.get(), "{change}: revoked request reached {kind}");
+                assert!(result.is_err());
+                assert_eq!(OUTCOME.load(&current).unwrap().phase, OutcomePhase::Failed);
+                assert!(!busy(&current, &pending(&current).unwrap().unwrap()));
+                assert!(execute_job(&f.c, *kind, || panic!("rejected job was replayed")).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn unchanged_user_or_role_authorization_executes_only_once() {
+        for kind in Action::ALL {
+            for by_role in [false, true] {
+                let mut f = JobFixture::new();
+                f.request["data"]["name"] = json!(kind.as_str());
+                if by_role {
+                    f.c.discord.allowed_users.clear();
+                    f.request["member"]["roles"] = json!(["3"]);
+                } else {
+                    f.c.discord.allowed_users.push("5".into());
+                }
+                f.dispatch();
+                let mut current = f.c.clone();
+                current.discord.allowed_users.reverse();
+                current.discord.allowed_roles.push("3".into());
+                current.discord.cooldown_seconds += 1;
+                current.discord.listen = "127.0.0.1:8766".into();
+                execute_job(&current, *kind, || Ok(())).unwrap();
+                assert_eq!(
+                    OUTCOME.load(&current).unwrap().phase,
+                    if *kind == Action::Reboot {
+                        OutcomePhase::RebootRequested
+                    } else {
+                        OutcomePhase::Done
+                    }
+                );
+                assert!(execute_job(&current, *kind, || panic!("job executed twice")).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_job_without_authorization_is_rejected_without_blocking_new_jobs() {
+        let f = JobFixture::new();
+        f.dispatch();
+        let mut legacy: Value = util::read_json(&job_path(&f.c)).unwrap();
+        legacy.as_object_mut().unwrap().remove("authorization");
+        legacy["created"] = json!(0);
+        util::json(&job_path(&f.c), &legacy, 0o600).unwrap();
+        assert!(execute_job(&f.c, Action::Reboot, || panic!("legacy job executed")).is_err());
+        assert_eq!(OUTCOME.load(&f.c).unwrap().phase, OutcomePhase::Failed);
+        // A known rejection still uses the ordinary cooldown, then permits a new confirmation.
+        let mut current = f.c.clone();
+        current.discord.cooldown_seconds = 0;
+        let (prompt, launch) = handle(&current, &f.request).unwrap();
+        assert!(launch.is_none());
+        assert!(prompt["data"]["components"].is_array());
+    }
+
+    #[test]
+    fn authorization_change_cannot_replace_an_uncertain_execution_receipt() {
+        let mut f = JobFixture::new();
+        f.dispatch();
+        let j = pending(&f.c).unwrap().unwrap();
+        let running = Outcome {
+            id: j.id,
+            phase: OutcomePhase::Running,
+            boot: util::boot(),
+            message: String::new(),
+        };
+        OUTCOME.save(&f.c, &running).unwrap();
+        f.c.discord.enabled = false;
+        assert!(execute_job(&f.c, Action::Reboot, || panic!("uncertain job replayed")).is_err());
+        assert_eq!(OUTCOME.load(&f.c).unwrap().phase, OutcomePhase::Running);
+        assert!(busy(&f.c, &pending(&f.c).unwrap().unwrap()));
+    }
+
+    #[test]
+    fn changed_policy_cancels_a_confirmation_and_disabled_receiver_rejects_commands() {
+        let mut f = JobFixture::new();
+        handle(&f.c, &f.request).unwrap();
+        let j = pending(&f.c).unwrap().unwrap();
+        f.c.discord.allowed_users.push("5".into());
+        let mut confirm = f.request.clone();
+        confirm["type"] = json!(3);
+        confirm["data"] = json!({"custom_id":format!("bds:{}:yes", j.id)});
+        assert!(handle(&f.c, &confirm).unwrap().1.is_none());
+        assert_eq!(pending(&f.c).unwrap().unwrap().phase, JobPhase::Cancelled);
+        f.c.discord.enabled = false;
+        assert!(!authorized(&f.c, &f.request));
+        let (reply, launch) = handle(&f.c, &f.request).unwrap();
+        assert!(launch.is_none());
+        assert!(reply["data"]["components"].is_null());
+        assert_eq!(pending(&f.c).unwrap().unwrap().phase, JobPhase::Cancelled);
+    }
     #[test]
     fn signatures() {
         let key = SigningKey::from_bytes(&[7; 32]);
@@ -400,6 +621,7 @@ mod tests {
     #[test]
     fn authorization() {
         let mut c = Config::default();
+        c.discord.enabled = true;
         c.discord.application_id = "1".into();
         c.discord.guild_id = "2".into();
         c.discord.allowed_roles = vec!["3".into()];
