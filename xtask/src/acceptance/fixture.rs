@@ -353,15 +353,15 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         for name in self.units.iter().rev() {
-            let _ = command::run(cmd!("systemctl", "stop", name));
+            let _ = command::cleanup(cmd!("systemctl", "stop", name));
             let _ = fs::remove_file(Path::new("/run/systemd/system").join(name));
             let _ = fs::remove_dir_all(Path::new("/run/systemd/system").join(format!("{name}.d")));
-            let _ = command::run(cmd!("systemctl", "reset-failed", name));
+            let _ = command::cleanup(cmd!("systemctl", "reset-failed", name));
         }
-        let _ = command::run(cmd!("systemctl", "daemon-reload"));
+        let _ = command::cleanup(cmd!("systemctl", "daemon-reload"));
         if self.user_created {
-            let _ = command::run(cmd!("userdel", &self.user));
-            let _ = command::run(cmd!("groupdel", &self.user));
+            let _ = command::cleanup(cmd!("userdel", &self.user));
+            let _ = command::cleanup(cmd!("groupdel", &self.user));
         }
         if self.root.starts_with("/var/lib")
             && self

@@ -138,6 +138,22 @@ impl<R: Read + AsRawFd> Pipe<R> {
     }
 }
 pub fn output_with(command: &mut Command, timeout: Duration) -> Result<Output> {
+    execute(command, timeout, true)
+}
+/// Best-effort resource removal must still run after normal work was cancelled.
+/// It keeps the same finite deadline and owned process-group cleanup.
+pub fn cleanup(mut command: Command) -> Result<Output> {
+    execute(&mut command, Duration::from_secs(240), false)
+}
+fn execute(command: &mut Command, timeout: Duration, cancellable: bool) -> Result<Output> {
+    let check_interruption = || {
+        ensure!(
+            !cancellable || INTERRUPTED.load(Ordering::Relaxed) == 0,
+            "停止要求によりコマンドを中断しました"
+        );
+        Ok::<(), anyhow::Error>(())
+    };
+    check_interruption()?;
     let deadline = Instant::now() + timeout;
     let child = command
         .process_group(0)
@@ -157,10 +173,7 @@ pub fn output_with(command: &mut Command, timeout: Duration) -> Result<Output> {
     let mut stdout = Pipe::new(running.child.stdout.take().unwrap())?;
     let mut stderr = Pipe::new(running.child.stderr.take().unwrap())?;
     loop {
-        ensure!(
-            INTERRUPTED.load(Ordering::Relaxed) == 0,
-            "停止要求によりコマンドを中断しました"
-        );
+        check_interruption()?;
         ensure!(
             Instant::now() < deadline,
             "{}が期限を超えました",
@@ -205,8 +218,16 @@ pub fn run_with(mut command: Command, timeout: Duration) -> Result<String> {
     Ok(result.stdout.trim().into())
 }
 macro_rules! cmd {
-    ($program:expr $(,)?) => { std::process::Command::new($program) };
-    ($program:expr, $($arg:expr),+ $(,)?) => {{ let mut command = std::process::Command::new($program); $(command.arg($arg);)+ command }};
+    ($program:expr $(,)?) => {{
+        let mut command = std::process::Command::new($program);
+        command.stdin(std::process::Stdio::null());
+        command
+    }};
+    ($program:expr, $($arg:expr),+ $(,)?) => {{
+        let mut command = $crate::command::cmd!($program);
+        $(command.arg($arg);)+
+        command
+    }};
 }
 pub(crate) use cmd;
 
@@ -216,7 +237,7 @@ mod tests {
     use std::{io::Write, thread};
 
     fn fixture(mode: &str, marker: &Path) -> Command {
-        let mut command = Command::new(std::env::current_exe().unwrap());
+        let mut command = cmd!(std::env::current_exe().unwrap());
         command
             .args([
                 "--ignored",
@@ -270,6 +291,12 @@ mod tests {
                     thread::sleep(Duration::from_secs(5));
                 }
             }
+            "cleanup" => fs::write(marker.with_extension("cleaned"), "removed").unwrap(),
+            "input" => {
+                let mut input = String::new();
+                std::io::stdin().read_to_string(&mut input).unwrap();
+                fs::write(&marker, input).unwrap();
+            }
             "cancel-owner" => {
                 let _interrupts = interrupts().unwrap();
                 fs::write(
@@ -280,6 +307,15 @@ mod tests {
                 let result =
                     output_with(&mut fixture("heartbeat", &marker), Duration::from_secs(5));
                 assert!(result.is_err());
+                let blocked = marker.with_extension("blocked");
+                assert!(output(fixture("input", &blocked)).is_err());
+                assert!(!blocked.exists());
+                assert!(
+                    cleanup(fixture("cleanup", &marker))
+                        .unwrap()
+                        .status
+                        .success()
+                );
                 std::process::exit(exit_code());
             }
             _ => panic!("unknown fixture"),
@@ -329,6 +365,19 @@ mod tests {
         }
     }
     #[test]
+    fn finite_commands_default_to_eof_but_accept_explicit_stdin() {
+        let work = temporary("bds-command-test-").unwrap();
+        let marker = work.0.join("input");
+        assert!(output(fixture("input", &marker)).unwrap().status.success());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "");
+        let source = work.0.join("source");
+        fs::write(&source, "explicit input").unwrap();
+        let mut command = fixture("input", &marker);
+        command.stdin(Stdio::from(fs::File::open(source).unwrap()));
+        assert!(output(command).unwrap().status.success());
+        assert_eq!(fs::read_to_string(marker).unwrap(), "explicit input");
+    }
+    #[test]
     fn interruption_cancels_the_owned_process_group() {
         let work = temporary("bds-command-test-").unwrap();
         let marker = work.0.join("heartbeat");
@@ -344,6 +393,10 @@ mod tests {
             .unwrap();
         assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
         assert_eq!(result.join().unwrap().unwrap().status.code(), Some(130));
+        assert_eq!(
+            fs::read_to_string(marker.with_extension("cleaned")).unwrap(),
+            "removed"
+        );
         let previous = fs::read(&marker).unwrap();
         thread::sleep(Duration::from_millis(80));
         assert_eq!(fs::read(marker).unwrap(), previous);

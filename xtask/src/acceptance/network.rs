@@ -385,7 +385,7 @@ fn history() -> Result<()> {
     struct Namespace(String);
     impl Drop for Namespace {
         fn drop(&mut self) {
-            let _ = command::run(cmd!("ip", "netns", "del", &self.0));
+            let _ = command::cleanup(cmd!("ip", "netns", "del", &self.0));
         }
     }
     let _cleanup = Namespace(ns.clone());

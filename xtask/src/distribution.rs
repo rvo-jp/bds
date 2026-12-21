@@ -15,7 +15,7 @@ use std::{
 
 const REPOSITORY: &str = "rvo-jp/bds";
 fn git_at(root: &Path, args: &[&str]) -> Result<String> {
-    let mut command = Command::new("git");
+    let mut command = cmd!("git");
     command.current_dir(root).args(args);
     command::run(command)
 }
