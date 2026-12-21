@@ -4,7 +4,7 @@ use crate::{
     bundle::Bundle,
     config::Config,
     signals::Signals,
-    state::Record,
+    state::{ProcessOwner, Record},
     systemd::{self, Observe, StopTarget},
     util,
 };
@@ -50,8 +50,9 @@ trait Machine: Observe {
         config: &Config,
         layout: &Layout,
     ) -> Result<BTreeMap<String, String>>;
-    fn begin(&self, config: &Config) -> Result<()>;
-    fn end(&self, config: &Config) -> Result<()>;
+    fn begin(&self, config: &Config, id: &str, was_active: bool) -> Result<()>;
+    fn end(&self, config: &Config, id: &str) -> Result<()>;
+    fn restored(&self, config: &Config, was_active: bool) -> Result<()>;
     fn status(&self, config: &Config) -> Result<()>;
 }
 struct Native {
@@ -159,11 +160,22 @@ impl Machine for Native {
         ensure!(!units.is_empty(), "サービス定義がありません");
         Ok(units)
     }
-    fn begin(&self, config: &Config) -> Result<()> {
-        admin::begin(config)
+    fn begin(&self, config: &Config, id: &str, was_active: bool) -> Result<()> {
+        admin::begin_deployment(config, id, was_active)
     }
-    fn end(&self, config: &Config) -> Result<()> {
-        admin::end(config)
+    fn end(&self, config: &Config, id: &str) -> Result<()> {
+        admin::end_deployment(config, id)
+    }
+    fn restored(&self, config: &Config, was_active: bool) -> Result<()> {
+        if was_active {
+            ensure!(
+                crate::supervisor::running(config),
+                "Minecraftの復帰を確認できません"
+            );
+            Ok(())
+        } else {
+            systemd::ensure_stopped(self, &config.server.unit, StopTarget::Bds)
+        }
     }
     fn status(&self, config: &Config) -> Result<()> {
         admin::status(config)
@@ -218,6 +230,20 @@ impl Plan {
             }
         }
         Ok(Self { files })
+    }
+    fn verify_installed(&self) -> Result<()> {
+        for (path, (bytes, mode)) in &self.files {
+            let metadata = fs::symlink_metadata(path)?;
+            ensure!(
+                metadata.is_file()
+                    && !metadata.file_type().is_symlink()
+                    && metadata.permissions().mode() & 0o7777 == *mode
+                    && fs::read(path)? == *bytes,
+                "設置済みファイルが配布物と一致しません: {}",
+                path.display()
+            );
+        }
+        Ok(())
     }
     fn install(&self, config: &Config, machine: &impl Machine) -> Result<()> {
         machine.checkpoint()?;
@@ -283,6 +309,10 @@ pub fn install(path: &Path, commit: &str) -> Result<()> {
     let config = Config::load(&layout.config())?;
     let machine = Native::new()?;
     let _lock = util::Lock::acquire(Path::new("/run/bdsctl-deploy.lock"), 0)?;
+    ensure!(
+        !DEPLOYMENT.exists(&config),
+        "中断した配布はresume-bundleで再開してください"
+    );
     let plan = Plan::new(&bundle, &config, &layout, &machine)?;
     for unit in service_names(&config) {
         systemd::ensure_stopped(&machine, &unit, StopTarget::Installation)?;
@@ -292,15 +322,64 @@ pub fn install(path: &Path, commit: &str) -> Result<()> {
     Ok(())
 }
 
+crate::model::text_enum! {
+    pub(crate) enum DeploymentPhase {
+        EnteringMaintenance => "entering-maintenance",
+        Installing => "installing",
+        ResumingServices => "resuming-services",
+        ResumingMinecraft => "resuming-minecraft",
+    }
+}
 #[derive(Serialize, Deserialize)]
 struct Deployment {
     commit: String,
     bundle: PathBuf,
     previous: String,
     services: BTreeMap<String, String>,
-    phase: String,
+    phase: DeploymentPhase,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    was_active: Option<bool>,
+    #[serde(default)]
+    settings: String,
+    #[serde(default)]
+    binary_sha256: String,
+    #[serde(default)]
+    process: Option<ProcessOwner>,
 }
 const DEPLOYMENT: Record<Deployment> = Record::new("deployment.txt", 0o600);
+
+pub(crate) struct DeploymentStatus {
+    commit: String,
+    previous: String,
+    phase: DeploymentPhase,
+    owner_alive: bool,
+}
+impl std::fmt::Display for DeploymentStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} → {} / {} / 実行者{}。中断後の再開はxtask resume",
+            self.previous,
+            self.commit,
+            self.phase,
+            if self.owner_alive {
+                "稼働中"
+            } else {
+                "終了済み"
+            }
+        )
+    }
+}
+pub(crate) fn status(c: &Config) -> Result<Option<DeploymentStatus>> {
+    Ok(DEPLOYMENT.optional(c)?.map(|record| DeploymentStatus {
+        commit: record.commit,
+        previous: record.previous,
+        phase: record.phase,
+        owner_alive: record.process.is_some_and(|p| p.is_alive()),
+    }))
+}
 
 pub fn upgrade(path: &Path, commit: &str) -> Result<()> {
     util::root()?;
@@ -309,8 +388,23 @@ pub fn upgrade(path: &Path, commit: &str) -> Result<()> {
     let config = Config::load(&layout.config())?;
     let machine = Native::new()?;
     let _lock = util::Lock::acquire(Path::new("/run/bdsctl-deploy.lock"), 0)?;
-    admin::deployment_check(&config)?;
+    admin::ensure_available(&config)?;
+    crate::operations::ensure_no_interruption(&config)?;
+    let current = crate::releases::current(&config)?;
+    util::reserve(
+        &config,
+        crate::releases::execution_copies_bytes(&config, &[&current])?,
+    )?;
     upgrade_with(&bundle, &config, &layout, &machine)
+}
+pub fn resume(path: &Path, commit: &str) -> Result<()> {
+    util::root()?;
+    let bundle = check(path, commit)?;
+    let layout = Layout::system();
+    let config = Config::load(&layout.config())?;
+    let machine = Native::new()?;
+    let _lock = util::Lock::acquire(Path::new("/run/bdsctl-deploy.lock"), 0)?;
+    resume_with(&bundle, &config, &layout, &machine)
 }
 fn upgrade_with(
     bundle: &Bundle,
@@ -324,7 +418,7 @@ fn upgrade_with(
     );
     ensure!(
         !DEPLOYMENT.exists(config),
-        "前回の配布記録があります。復旧手順を確認してください"
+        "前回の配布記録があります。xtask resumeで再開してください"
     );
     let plan = Plan::new(bundle, config, layout, machine)?;
     for unit in crate::setup::job_units() {
@@ -332,13 +426,10 @@ fn upgrade_with(
     }
     let mut services = BTreeMap::new();
     for unit in crate::setup::background_units() {
-        let state = machine.property(&unit, "ActiveState")?;
-        ensure!(
-            matches!(state.as_str(), "active" | "inactive" | "failed"),
-            "{unit}は起動・停止の途中です"
-        );
-        services.insert(unit.to_string(), state);
+        let state = stable_state(machine, &unit)?;
+        services.insert(unit, state);
     }
+    let was_active = stable_state(machine, &config.server.unit)? == "active";
     let previous = machine.output(
         layout.binary().to_str().context("本体パスが不正です")?,
         &["--version"],
@@ -348,37 +439,165 @@ fn upgrade_with(
         bundle: bundle.root.clone(),
         previous,
         services,
-        phase: "entering-maintenance".into(),
+        phase: DeploymentPhase::EnteringMaintenance,
+        id: util::nonce()?,
+        was_active: Some(was_active),
+        settings: toml::to_string(config)?,
+        binary_sha256: bundle.info.binary_sha256.clone(),
+        process: Some(ProcessOwner::current()),
     };
     DEPLOYMENT.save(config, &record)?;
+    continue_deployment(config, &plan, machine, &mut record)
+}
+fn resume_with(
+    bundle: &Bundle,
+    config: &Config,
+    layout: &Layout,
+    machine: &impl Machine,
+) -> Result<()> {
+    let mut record = DEPLOYMENT
+        .load(config)
+        .context("再開する配布記録がありません")?;
+    ensure!(
+        !record.process.as_ref().is_some_and(ProcessOwner::is_alive),
+        "前の設置処理がまだ動いています"
+    );
+    ensure!(
+        !record.id.is_empty() && record.was_active.is_some() && !record.settings.is_empty(),
+        "この配布記録は再開に必要な情報を持ちません。管理者が状態を確認してください"
+    );
+    ensure!(
+        record.commit == bundle.info.commit && record.binary_sha256 == bundle.info.binary_sha256,
+        "中断した配布物と再開用の配布物が一致しません"
+    );
+    ensure!(
+        record.settings == toml::to_string(config)?,
+        "配布中に設定が変わっています。元の設定を確認してください"
+    );
+    let expected: std::collections::BTreeSet<_> = crate::setup::background_units().collect();
+    ensure!(
+        record.services.keys().eq(expected.iter())
+            && record
+                .services
+                .values()
+                .all(|s| matches!(s.as_str(), "active" | "inactive" | "failed")),
+        "配布前の稼働状態が不正です"
+    );
+    let plan = Plan::new(bundle, config, layout, machine)?;
+    record.process = Some(ProcessOwner::current());
+    record.bundle = bundle.root.clone();
+    DEPLOYMENT.save(config, &record)?;
+    continue_deployment(config, &plan, machine, &mut record)
+}
+fn stable_state(machine: &impl Machine, unit: &str) -> Result<String> {
+    let state = machine.property(unit, "ActiveState")?;
+    ensure!(
+        matches!(state.as_str(), "active" | "inactive" | "failed"),
+        "{unit}は起動・停止の途中です"
+    );
+    Ok(state)
+}
+fn continue_deployment(
+    config: &Config,
+    plan: &Plan,
+    machine: &impl Machine,
+    record: &mut Deployment,
+) -> Result<()> {
+    let was_active = record
+        .was_active
+        .context("配布前のMinecraftの稼働状態がありません")?;
     machine.checkpoint()?;
-    machine.begin(config)?;
-    let background: Vec<_> = crate::setup::background_units().collect();
-    let stop: Vec<_> = std::iter::once("stop")
-        .chain(background.iter().map(String::as_str))
-        .collect();
-    machine.output("systemctl", &stop)?;
-    record.phase = "installing".into();
-    DEPLOYMENT.save(config, &record)?;
-    for unit in service_names(config) {
-        systemd::ensure_stopped(machine, &unit, StopTarget::Installation)?;
+    if record.phase == DeploymentPhase::EnteringMaintenance {
+        machine.begin(config, &record.id, was_active)?;
+        record.phase = DeploymentPhase::Installing;
+        DEPLOYMENT.save(config, record)?;
     }
-    plan.install(config, machine)?;
-    record.phase = "resuming-services".into();
-    DEPLOYMENT.save(config, &record)?;
-    for (unit, state) in &record.services {
-        machine.checkpoint()?;
-        if state == "active" {
-            machine.output("systemctl", &["start", unit])?;
+    if record.phase == DeploymentPhase::Installing {
+        let _operation = crate::state::lock(config, 0)?;
+        ensure!(
+            admin::deployment_guard(config, &record.id, was_active)?
+                == admin::MaintenancePhase::Ready,
+            "配布の正常停止が完了していません"
+        );
+        let background: Vec<_> = crate::setup::background_units().collect();
+        let stop: Vec<_> = std::iter::once("stop")
+            .chain(background.iter().map(String::as_str))
+            .collect();
+        machine.output("systemctl", &stop)?;
+
+        systemd::ensure_stopped(machine, &config.server.unit, StopTarget::Bds)?;
+        for unit in service_names(config) {
+            systemd::ensure_stopped(machine, &unit, StopTarget::Installation)?;
         }
+        plan.install(config, machine)?;
+        record.phase = DeploymentPhase::ResumingServices;
+        DEPLOYMENT.save(config, record)?;
+    }
+    plan.verify_installed()?;
+    if record.phase == DeploymentPhase::ResumingServices {
+        ensure!(
+            admin::deployment_guard(config, &record.id, was_active)?
+                == admin::MaintenancePhase::Ready,
+            "配布の正常停止が完了していません"
+        );
+        systemd::ensure_stopped(machine, &config.server.unit, StopTarget::Bds)?;
+        restore_background(machine, &record.services)?;
+        record.phase = DeploymentPhase::ResumingMinecraft;
+        DEPLOYMENT.save(config, record)?;
     }
     machine.checkpoint()?;
-    machine.end(config)?;
+    // The durable deployment record also owns restoration after the start guard was removed.
+    if !admin::in_maintenance(config)
+        && (stable_state(machine, &config.server.unit)? == "active") != was_active
+    {
+        machine.begin(config, &record.id, was_active)?;
+    }
+    if admin::in_maintenance(config) {
+        if admin::deployment_guard(config, &record.id, was_active)?
+            == admin::MaintenancePhase::Stopping
+        {
+            machine.begin(config, &record.id, was_active)?;
+        }
+        restore_background(machine, &record.services)?;
+        machine.end(config, &record.id)?;
+    } else {
+        restore_background(machine, &record.services)?;
+    }
+    machine.restored(config, was_active)?;
+    for (unit, state) in &record.services {
+        ensure!(
+            (stable_state(machine, unit)? == "active") == (state == "active"),
+            "{unit}の復帰状態が一致しません"
+        );
+    }
     DEPLOYMENT.remove(config)?;
-    machine.status(config)?;
+    if let Err(error) = machine.status(config) {
+        eprintln!("設置は完了しましたが状態表示に失敗しました: {error:#}");
+    }
     println!(
         "更新完了。元の稼働状態と有効化設定を維持しました。Minecraftから接続を確認してください。"
     );
+    Ok(())
+}
+
+fn restore_background(machine: &impl Machine, services: &BTreeMap<String, String>) -> Result<()> {
+    for (unit, expected) in services {
+        machine.checkpoint()?;
+        let active = stable_state(machine, unit)? == "active";
+        if active != (expected == "active") {
+            machine.output(
+                "systemctl",
+                &[
+                    if expected == "active" {
+                        "start"
+                    } else {
+                        "stop"
+                    },
+                    unit,
+                ],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -389,6 +608,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         fail_reload: Cell<bool>,
+        interrupt_begin: Cell<bool>,
         cancel_at: Cell<usize>,
         checkpoints: Cell<usize>,
         commands: RefCell<Vec<Vec<String>>>,
@@ -452,12 +672,40 @@ mod tests {
         ) -> Result<BTreeMap<String, String>> {
             crate::setup::units(config, &layout.binary(), &layout.config())
         }
-        fn begin(&self, config: &Config) -> Result<()> {
-            fs::write(admin::mode_path(config), "guard")?;
+        fn begin(&self, config: &Config, id: &str, was_active: bool) -> Result<()> {
+            let mut mode = admin::MaintenanceMode {
+                created: 0,
+                was_active,
+                phase: admin::MaintenancePhase::Stopping,
+                deployment: Some(id.into()),
+            };
+            util::json(&admin::mode_path(config), &mode, 0o644)?;
+            ensure!(
+                !self.interrupt_begin.replace(false),
+                "interrupted before completing graceful stop"
+            );
+            self.states
+                .borrow_mut()
+                .insert(config.server.unit.clone(), "inactive".into());
+            mode.phase = admin::MaintenancePhase::Ready;
+            util::json(&admin::mode_path(config), &mode, 0o644)
+        }
+        fn end(&self, config: &Config, id: &str) -> Result<()> {
+            let mode: admin::MaintenanceMode = util::read_json(&admin::mode_path(config))?;
+            ensure!(mode.deployment.as_deref() == Some(id), "wrong guard");
+            fs::remove_file(admin::mode_path(config))?;
+            if mode.was_active {
+                self.states
+                    .borrow_mut()
+                    .insert(config.server.unit.clone(), "active".into());
+            }
             Ok(())
         }
-        fn end(&self, config: &Config) -> Result<()> {
-            fs::remove_file(admin::mode_path(config))?;
+        fn restored(&self, config: &Config, was_active: bool) -> Result<()> {
+            ensure!(
+                (self.property(&config.server.unit, "ActiveState")? == "active") == was_active,
+                "wrong state"
+            );
             Ok(())
         }
         fn status(&self, _: &Config) -> Result<()> {
@@ -521,6 +769,7 @@ mod tests {
             root: root.join("bundle"),
             info: crate::bundle::BuildInfo {
                 schema: 1,
+                installer_schema: crate::bundle::INSTALLER_SCHEMA,
                 commit: "a".repeat(40),
                 version: "fixture".into(),
                 target: crate::bundle::TARGET.into(),
@@ -563,7 +812,10 @@ mod tests {
             if fail {
                 assert!(starts.is_empty());
                 assert_eq!(fs::read(layout.binary()).unwrap(), b"previous");
-                assert_eq!(DEPLOYMENT.load(&config).unwrap().phase, "installing");
+                assert_eq!(
+                    DEPLOYMENT.load(&config).unwrap().phase,
+                    DeploymentPhase::Installing
+                );
                 assert!(upgrade_with(&bundle, &config, &layout, &machine).is_err());
             } else {
                 assert_eq!(
@@ -573,6 +825,203 @@ mod tests {
                 assert_eq!(fs::read(layout.binary()).unwrap(), b"next");
             }
         }
+    }
+    #[test]
+    fn interrupted_deployment_resumes_each_phase_and_preserves_original_states() {
+        let mut phases = std::collections::BTreeSet::new();
+        for was_active in [false, true] {
+            for cancel_at in 1..=64 {
+                let root = temporary();
+                let (layout, config, bundle) = fixture(&root.0);
+                let machine = Fake {
+                    cancel_at: Cell::new(cancel_at),
+                    ..Fake::default()
+                };
+                machine.states.borrow_mut().insert(
+                    config.server.unit.clone(),
+                    if was_active { "active" } else { "inactive" }.into(),
+                );
+                machine
+                    .states
+                    .borrow_mut()
+                    .insert("bds-daily.timer".into(), "active".into());
+                if upgrade_with(&bundle, &config, &layout, &machine).is_ok() {
+                    break;
+                }
+                let mut record = DEPLOYMENT.load(&config).unwrap();
+                phases.insert(record.phase.as_str());
+                // A new invocation follows termination of the recorded process.
+                record.process = None;
+                DEPLOYMENT.save(&config, &record).unwrap();
+                machine.cancel_at.set(0);
+                resume_with(&bundle, &config, &layout, &machine).unwrap();
+                assert!(!DEPLOYMENT.exists(&config));
+                assert!(!admin::in_maintenance(&config));
+                machine.restored(&config, was_active).unwrap();
+                assert_eq!(
+                    machine.property("bds-daily.timer", "ActiveState").unwrap(),
+                    "active"
+                );
+                assert_eq!(
+                    machine.property("bds-update.timer", "ActiveState").unwrap(),
+                    "inactive"
+                );
+                assert_eq!(fs::read(layout.binary()).unwrap(), b"next");
+                assert!(
+                    !machine
+                        .commands
+                        .borrow()
+                        .iter()
+                        .any(|c| c.first().is_some_and(|v| v == "enable"))
+                );
+            }
+        }
+        assert_eq!(
+            phases,
+            DeploymentPhase::ALL.iter().map(|p| p.as_str()).collect()
+        );
+    }
+    #[test]
+    fn resume_rejects_changed_inputs_foreign_maintenance_and_damaged_installed_files() {
+        let root = temporary();
+        let (layout, mut config, mut bundle) = fixture(&root.0);
+        let machine = Fake {
+            fail_reload: Cell::new(true),
+            ..Fake::default()
+        };
+        assert!(upgrade_with(&bundle, &config, &layout, &machine).is_err());
+        let mut record = DEPLOYMENT.load(&config).unwrap();
+        record.process = None;
+        DEPLOYMENT.save(&config, &record).unwrap();
+        machine.commands.borrow_mut().clear();
+        bundle.info.commit = "b".repeat(40);
+        assert!(resume_with(&bundle, &config, &layout, &machine).is_err());
+        bundle.info.commit = record.commit.clone();
+        config.maintenance.notice_seconds += 1;
+        assert!(resume_with(&bundle, &config, &layout, &machine).is_err());
+        config.maintenance.notice_seconds -= 1;
+        assert!(machine.commands.borrow().is_empty());
+        assert_eq!(fs::read(layout.binary()).unwrap(), b"previous");
+        assert!(admin::end(&config).is_err());
+        let guard = fs::read(admin::mode_path(&config)).unwrap();
+        let mut foreign: admin::MaintenanceMode = serde_json::from_slice(&guard).unwrap();
+        foreign.deployment = None;
+        util::json(&admin::mode_path(&config), &foreign, 0o644).unwrap();
+        assert!(resume_with(&bundle, &config, &layout, &machine).is_err());
+        fs::write(admin::mode_path(&config), guard).unwrap();
+        record.phase = DeploymentPhase::ResumingServices;
+        record.process = None;
+        DEPLOYMENT.save(&config, &record).unwrap();
+        assert!(resume_with(&bundle, &config, &layout, &machine).is_err());
+        assert!(admin::in_maintenance(&config));
+        assert!(DEPLOYMENT.exists(&config));
+    }
+    #[test]
+    fn resume_after_minecraft_has_resumed_does_not_stop_it_again() {
+        let root = temporary();
+        let (layout, config, bundle) = fixture(&root.0);
+        let machine = Fake {
+            fail_reload: Cell::new(true),
+            ..Fake::default()
+        };
+        machine
+            .states
+            .borrow_mut()
+            .insert(config.server.unit.clone(), "active".into());
+        assert!(upgrade_with(&bundle, &config, &layout, &machine).is_err());
+        let mut record = DEPLOYMENT.load(&config).unwrap();
+        record.process = None;
+        Plan::new(&bundle, &config, &layout, &machine)
+            .unwrap()
+            .install(&config, &machine)
+            .unwrap();
+        record.phase = DeploymentPhase::ResumingMinecraft;
+        machine.end(&config, &record.id).unwrap();
+        DEPLOYMENT.save(&config, &record).unwrap();
+        machine.commands.borrow_mut().clear();
+        resume_with(&bundle, &config, &layout, &machine).unwrap();
+        assert!(machine.commands.borrow().is_empty());
+        machine.restored(&config, true).unwrap();
+        assert!(!DEPLOYMENT.exists(&config));
+    }
+    #[test]
+    fn resume_reconciles_guard_removal_and_reboot_without_manual_file_changes() {
+        for was_active in [false, true] {
+            let root = temporary();
+            let (layout, config, bundle) = fixture(&root.0);
+            let machine = Fake {
+                fail_reload: Cell::new(true),
+                ..Fake::default()
+            };
+            machine.states.borrow_mut().insert(
+                config.server.unit.clone(),
+                if was_active { "active" } else { "inactive" }.into(),
+            );
+            machine
+                .states
+                .borrow_mut()
+                .insert("bds-daily.timer".into(), "active".into());
+            assert!(upgrade_with(&bundle, &config, &layout, &machine).is_err());
+            let mut record = DEPLOYMENT.load(&config).unwrap();
+            Plan::new(&bundle, &config, &layout, &machine)
+                .unwrap()
+                .install(&config, &machine)
+                .unwrap();
+            record.phase = DeploymentPhase::ResumingMinecraft;
+            record.process = None;
+            DEPLOYMENT.save(&config, &record).unwrap();
+            // Power cut after MODE unlink and before start, or boot-time enabled states.
+            fs::remove_file(admin::mode_path(&config)).unwrap();
+            machine.states.borrow_mut().insert(
+                config.server.unit.clone(),
+                if was_active { "inactive" } else { "active" }.into(),
+            );
+            machine
+                .states
+                .borrow_mut()
+                .insert("bds-daily.timer".into(), "inactive".into());
+            machine
+                .states
+                .borrow_mut()
+                .insert("bds-update.timer".into(), "active".into());
+            machine.interrupt_begin.set(true);
+            assert!(resume_with(&bundle, &config, &layout, &machine).is_err());
+            assert_eq!(
+                admin::deployment_guard(&config, &record.id, was_active).unwrap(),
+                admin::MaintenancePhase::Stopping
+            );
+            let mut interrupted = DEPLOYMENT.load(&config).unwrap();
+            interrupted.process = None;
+            DEPLOYMENT.save(&config, &interrupted).unwrap();
+            resume_with(&bundle, &config, &layout, &machine).unwrap();
+            assert!(!DEPLOYMENT.exists(&config));
+            assert!(!admin::in_maintenance(&config));
+            machine.restored(&config, was_active).unwrap();
+            assert_eq!(
+                machine.property("bds-daily.timer", "ActiveState").unwrap(),
+                "active"
+            );
+            assert_eq!(
+                machine.property("bds-update.timer", "ActiveState").unwrap(),
+                "inactive"
+            );
+        }
+    }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn live_installer_cannot_be_resumed_by_another_invocation() {
+        let root = temporary();
+        let (layout, config, bundle) = fixture(&root.0);
+        let machine = Fake {
+            fail_reload: Cell::new(true),
+            ..Fake::default()
+        };
+        assert!(upgrade_with(&bundle, &config, &layout, &machine).is_err());
+        let record = fs::read(DEPLOYMENT.path(&config)).unwrap();
+        machine.commands.borrow_mut().clear();
+        assert!(resume_with(&bundle, &config, &layout, &machine).is_err());
+        assert!(machine.commands.borrow().is_empty());
+        assert_eq!(fs::read(DEPLOYMENT.path(&config)).unwrap(), record);
     }
     #[test]
     fn preflight_rejects_symlink_without_stopping_or_replacing_anything() {

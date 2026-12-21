@@ -7,7 +7,7 @@ pub fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" {
         println!(
-            "bdsctl [--config /etc/bds/config.toml] COMMAND\n--default-config（既定設定を表示）\n\nstatus | status-json | inventory | maintenance-begin | maintenance-end | console TEXT | backup | daily | restart | reboot | update | retry-update | check-update | auto-update\nsnapshots | verify ID | protect ID | unprotect ID | restore ID | export ID FILE\ninit | import-package FILE | recover | supervise | discord\nprepare-directories | generate-units DIR [BINARY]\nbundle-check BUNDLE COMMIT | install-bundle BUNDLE COMMIT | upgrade-bundle BUNDLE COMMIT\n\n破壊を伴う操作・インストール操作はroot専用です。コマンドを省略すると何も変更しません。"
+            "bdsctl [--config /etc/bds/config.toml] COMMAND\n--default-config（既定設定を表示）\n\nstatus | status-json | inventory | maintenance-begin | maintenance-end | console TEXT | backup | daily | restart | reboot | update | retry-update | check-update | auto-update\nsnapshots | verify ID | protect ID | unprotect ID | restore ID | export ID FILE\ninit | import-package FILE | recover | supervise | discord\nprepare-directories | generate-units DIR [BINARY]\nbundle-check BUNDLE COMMIT | install-bundle BUNDLE COMMIT | upgrade-bundle BUNDLE COMMIT | resume-bundle BUNDLE COMMIT\n\n破壊を伴う操作・インストール操作はroot専用です。コマンドを省略すると何も変更しません。"
         );
         return Ok(());
     }
@@ -24,18 +24,24 @@ pub fn run() -> Result<()> {
         print!("{}", Config::default_settings()?);
         return Ok(());
     }
-    if matches!(
-        args[0].as_str(),
-        "bundle-check" | "install-bundle" | "upgrade-bundle"
-    ) {
+    let install = args[0].parse::<crate::bundle::InstallAction>().ok();
+    if args[0] == "bundle-check" || install.is_some() {
         anyhow::ensure!(args.len() == 3, "COMMAND BUNDLE COMMIT");
         let bundle = Path::new(&args[1]);
-        match args[0].as_str() {
-            "bundle-check" => {
-                crate::installation::check(bundle, &args[2])?;
+        match install {
+            None => {
+                let checked = crate::installation::check(bundle, &args[2])?;
+                println!("{}", serde_json::to_string(&checked.info)?);
             }
-            "install-bundle" => crate::installation::install(bundle, &args[2])?,
-            _ => crate::installation::upgrade(bundle, &args[2])?,
+            Some(crate::bundle::InstallAction::Install) => {
+                crate::installation::install(bundle, &args[2])?
+            }
+            Some(crate::bundle::InstallAction::Upgrade) => {
+                crate::installation::upgrade(bundle, &args[2])?
+            }
+            Some(crate::bundle::InstallAction::Resume) => {
+                crate::installation::resume(bundle, &args[2])?
+            }
         }
         return Ok(());
     }
@@ -109,7 +115,7 @@ pub fn run() -> Result<()> {
         }
         "protect" | "unprotect" => {
             util::root()?;
-            snapshots::protect(&c, value(0)?, command == "protect")?
+            operations::protect(&c, value(0)?, command == "protect")?
         }
         "export" => {
             util::root()?;
@@ -144,7 +150,6 @@ pub fn run() -> Result<()> {
                 "maintenance-begin" => admin::begin(&c)?,
                 "maintenance-end" => admin::end(&c)?,
                 "inventory" => admin::inventory(&c)?,
-                "deployment-check" => admin::deployment_check(&c)?,
                 "start-check" => operations::start_check(&c)?,
                 "import-package" => archive::import(&c, Path::new(value(0)?))?,
                 "recover" => operations::recover(&c)?,

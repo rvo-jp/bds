@@ -9,6 +9,8 @@ pub struct MaintenanceMode {
     pub created: u64,
     pub was_active: bool,
     pub phase: MaintenancePhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<String>,
 }
 crate::model::text_enum! {
     pub enum MaintenancePhase {
@@ -24,14 +26,28 @@ pub fn mode_path(c: &Config) -> std::path::PathBuf {
 pub fn in_maintenance(c: &Config) -> bool {
     MODE.exists(c)
 }
+pub(crate) fn deployment_guard(c: &Config, id: &str, was_active: bool) -> Result<MaintenancePhase> {
+    let mode = MODE.load(c)?;
+    ensure!(
+        mode.deployment.as_deref() == Some(id) && mode.was_active == was_active,
+        "配布の保守記録が一致しません。状態を確認してください"
+    );
+    Ok(mode.phase)
+}
 pub fn ensure_available(c: &Config) -> Result<()> {
     ensure!(
         !in_maintenance(c),
-        "保守中です。管理者がmaintenance-endを実行するまで起動・予約処理・再起動を受け付けません"
+        "保守中です。保守または配布が完了するまで起動・予約処理・再起動を受け付けません"
     );
     Ok(())
 }
 pub fn begin(c: &Config) -> Result<()> {
+    begin_with(c, None)
+}
+pub(crate) fn begin_deployment(c: &Config, id: &str, was_active: bool) -> Result<()> {
+    begin_with(c, Some((id, was_active)))
+}
+fn begin_with(c: &Config, deployment: Option<(&str, bool)>) -> Result<()> {
     let _lock = crate::state::lock(c, 0)?;
     operations::ensure_no_interruption(c)?;
     let mut m = if in_maintenance(c) {
@@ -39,13 +55,26 @@ pub fn begin(c: &Config) -> Result<()> {
     } else {
         let m = MaintenanceMode {
             created: util::now(),
-            was_active: operations::active(c)?,
+            was_active: deployment
+                .map(|(_, active)| active)
+                .unwrap_or(operations::active(c)?),
             phase: MaintenancePhase::Stopping,
+            deployment: deployment.map(|(id, _)| id.to_string()),
         };
         // Inhibit starts before attempting to stop. A failed stop never releases this guard.
         MODE.save(c, &m)?;
         m
     };
+    ensure!(
+        m.deployment.as_deref() == deployment.map(|(id, _)| id),
+        "別の保守作業が記録されています。配布中の保守は配布の再開操作を使用してください"
+    );
+    if let Some((_, was_active)) = deployment {
+        ensure!(
+            m.was_active == was_active,
+            "配布前の稼働状態と保守記録が一致しません"
+        );
+    }
     if operations::active(c)? {
         operations::maintenance_notice(c, "保守作業")?;
         operations::stop(c)?;
@@ -53,12 +82,26 @@ pub fn begin(c: &Config) -> Result<()> {
     operations::ensure_stopped(c)?;
     m.phase = MaintenancePhase::Ready;
     MODE.save(c, &m)?;
-    println!("保守中です。ワールド編集が終わるまでmaintenance-endを実行しないでください。");
+    if deployment.is_some() {
+        println!("配布のため正常停止しました。中断した場合はxtask resumeで再開してください。");
+    } else {
+        println!("保守中です。ワールド編集が終わるまでmaintenance-endを実行しないでください。");
+    }
     Ok(())
 }
 pub fn end(c: &Config) -> Result<()> {
+    end_with(c, None)
+}
+pub(crate) fn end_deployment(c: &Config, id: &str) -> Result<()> {
+    end_with(c, Some(id))
+}
+fn end_with(c: &Config, deployment: Option<&str>) -> Result<()> {
     let _lock = crate::state::lock(c, 0)?;
     let m: MaintenanceMode = MODE.load(c).context("保守モードではありません")?;
+    ensure!(
+        m.deployment.as_deref() == deployment,
+        "配布中の保守は配布の再開操作を使用してください"
+    );
     ensure!(
         m.phase == MaintenancePhase::Ready,
         "停止が完了していません。maintenance-beginを再実行してください"
@@ -159,12 +202,8 @@ pub fn status(c: &Config) -> Result<()> {
             println!("実行中: {unit} ({v})");
         }
     }
-    let deployment = c.state().join("deployment.txt");
-    if deployment.exists() {
-        println!(
-            "配布作業の記録（未完了）: {}",
-            fs::read_to_string(deployment)?
-        );
+    if let Some(deployment) = crate::installation::status(c)? {
+        println!("配布作業（未完了）: {deployment}");
     }
     if operations::TRANSACTION.exists(c) {
         let t = operations::TRANSACTION.load(c)?;
@@ -227,17 +266,5 @@ pub fn inventory(c: &Config) -> Result<()> {
             );
         }
     }
-    Ok(())
-}
-
-pub fn deployment_check(c: &Config) -> Result<()> {
-    ensure_available(c)?;
-    ensure!(
-        c.paths.store == std::path::Path::new("/var/lib/bds") && c.server.unit == "bds.service",
-        "自動配布は標準の保存先・サービス名専用です"
-    );
-    operations::ensure_no_interruption(c)?;
-    let current = releases::current(c)?;
-    util::reserve(c, releases::execution_copies_bytes(c, &[&current])?)?;
     Ok(())
 }

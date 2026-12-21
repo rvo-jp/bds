@@ -2,7 +2,7 @@
 use crate::command::{self, cmd};
 use anyhow::{Context, Result, ensure};
 use bdsctl::{
-    bundle::{self, BuildInfo},
+    bundle::{self, BuildInfo, InstallAction},
     util,
 };
 use flate2::{Compression, write::GzEncoder};
@@ -69,6 +69,7 @@ fn package_at(repository: &Path, output: &Path, binary: &Path) -> Result<PathBuf
         &root.join("BUILD.json"),
         &BuildInfo {
             schema: 1,
+            installer_schema: bundle::INSTALLER_SCHEMA,
             commit: commit.clone(),
             version,
             target: bundle::TARGET.into(),
@@ -304,39 +305,40 @@ pub fn stage(host: &str, revision: &str, tag: Option<&str>) -> Result<Staged> {
         commit,
     })
 }
-pub fn apply(host: &str, directory: &str, commit: &str, fresh: bool) -> Result<()> {
+pub fn apply(host: &str, directory: &str, commit: &str, operation: InstallAction) -> Result<()> {
     bundle_path(directory)?;
     bundle::commit(commit)?;
-    let operation = if fresh {
-        "install-bundle"
-    } else {
-        "upgrade-bundle"
-    };
-    let candidate = format!("{directory}/bdsctl");
-    let capable = |binary: &str| -> Result<bool> {
-        Ok(remote(host, &format!("'{binary}' --help"))?.contains("install-bundle BUNDLE COMMIT"))
-    };
-    let installer = if capable(&candidate)? {
-        candidate
-    } else {
-        ensure!(
-            capable("/usr/local/bin/bdsctl")?,
-            "この配布物を設置できるネイティブインストーラーがありません"
-        );
-        "/usr/local/bin/bdsctl".into()
-    };
+    let installer = format!("{directory}/bdsctl");
+    // Machine-readable contract from the candidate itself; never infer support from help text.
+    let checked = remote(
+        host,
+        &format!("'{installer}' bundle-check '{directory}' '{commit}'"),
+    )?;
+    let info: BuildInfo = serde_json::from_str(&checked).context("配布形式を確認できません")?;
+    ensure!(
+        info.schema == 1
+            && info.installer_schema == bundle::INSTALLER_SCHEMA
+            && info.commit == commit
+            && info.target == bundle::TARGET,
+        "対応していない配布形式です"
+    );
     let mut command = ssh_command(host)?;
     command.arg(format!(
         "'{installer}' {operation} '{directory}' '{commit}'"
     ));
-    // The server's configured stop, port-reuse and bounded restart waits can exceed four minutes.
     let output = command::run_with(command, std::time::Duration::from_secs(3600))?;
     println!("{output}");
     Ok(())
 }
+
 pub fn deploy(host: &str, revision: &str) -> Result<()> {
     let staged = stage(host, revision, None)?;
-    apply(&staged.host, &staged.directory, &staged.commit, false)
+    apply(
+        &staged.host,
+        &staged.directory,
+        &staged.commit,
+        InstallAction::Upgrade,
+    )
 }
 
 #[cfg(test)]

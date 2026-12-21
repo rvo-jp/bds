@@ -1,6 +1,6 @@
 # xtask
 
-開発PC・CI用ツールの唯一の入口です。検査・試験・包装・転送をRustで実行します。サーバー上の停止・設置・復旧は、配布物に含まれるbdsctlの短命な操作が担当します。
+開発PC・CI用ツールの唯一の入口です。検査・試験・包装・転送をRustで実行します。サーバー上の停止・設置・明示的な再開・復旧は、配布物に含まれるbdsctlの短命な操作が担当します。
 
 ## 開発
 
@@ -39,7 +39,9 @@ cargo xtask deploy root@192.0.2.10 /var/tmp/bdsctl-deploy-XXXXXXXX/bdsctl-linux-
 
 事前転送を分けない通常更新は`cargo xtask deploy HOST [COMMIT]`で取得から実行できます。`deploy`は停止前検証・ゲーム内予告・保守・設置・元の稼働状態への復帰を行います。既存の設定・ワールド・有効化状態を変えず、手動停止中のMinecraftは起動しません。
 
-新規設置と、保守中の再設置は別の操作です。VPSに必要なOSソフトウェアと`/etc/bds/config.toml`を先に用意し、完全停止状態で実行します。
+中断した配布は`cargo xtask resume HOST BUNDLE_DIR COMMIT`で記録を検証して再開します。
+
+新規設置と、配布記録のない完全停止状態での再設置は別の操作です。VPSに必要なOSソフトウェアと`/etc/bds/config.toml`を先に用意し、完全停止状態で実行します。
 
 ```sh
 cargo xtask install HOST BUNDLE_DIR COMMIT

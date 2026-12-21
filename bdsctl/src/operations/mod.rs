@@ -24,3 +24,8 @@ pub(crate) use maintenance::{PENDING_RELEASE, REJECTED_RELEASE, SUCCESS};
 pub(crate) use placement::{PLACEMENT, ensure_empty_destination, publish_initial_data};
 pub(crate) use recovery::prepare_after_maintenance;
 pub(crate) use state::{TRANSACTION, ensure_no_interruption};
+
+pub(crate) fn protect(c: &crate::config::Config, id: &str, protected: bool) -> anyhow::Result<()> {
+    let _lock = crate::state::lock(c, 0)?;
+    crate::snapshots::protect(c, id, protected)
+}

@@ -3,6 +3,7 @@ mod command;
 mod discord;
 mod distribution;
 use anyhow::{Context, Result, bail, ensure};
+use bdsctl::bundle::InstallAction;
 use command::{cmd, root};
 use std::path::Path;
 fn main() {
@@ -74,15 +75,24 @@ fn run() -> Result<()> {
                 args.get(3).map(String::as_str),
             )?;
         }
-        "install" => {
-            ensure!(args.len() == 4, "install SSH_HOST BUNDLE_DIR COMMIT");
-            distribution::apply(value(1)?, value(2)?, value(3)?, true)?;
+        "install" | "resume" => {
+            ensure!(args.len() == 4, "{action} SSH_HOST BUNDLE_DIR COMMIT");
+            distribution::apply(
+                value(1)?,
+                value(2)?,
+                value(3)?,
+                if action == "install" {
+                    InstallAction::Install
+                } else {
+                    InstallAction::Resume
+                },
+            )?;
         }
         "deploy" => match args.len() {
             2 | 3 => {
                 distribution::deploy(value(1)?, args.get(2).map(String::as_str).unwrap_or("HEAD"))?
             }
-            4 => distribution::apply(value(1)?, value(2)?, value(3)?, false)?,
+            4 => distribution::apply(value(1)?, value(2)?, value(3)?, InstallAction::Upgrade)?,
             _ => bail!("deploy SSH_HOST [COMMIT] または deploy SSH_HOST BUNDLE_DIR COMMIT"),
         },
         "test-linux" => {
@@ -102,6 +112,6 @@ fn run() -> Result<()> {
 }
 fn help() {
     println!(
-        "cargo xtask COMMAND\n\ncheck\nregister-commands CONFIG\npackage [OUTPUT_DIR [BINARY]]\nstage SSH_HOST [COMMIT [RELEASE_TAG]]\ninstall SSH_HOST BUNDLE_DIR COMMIT\ndeploy SSH_HOST [COMMIT]\ndeploy SSH_HOST BUNDLE_DIR COMMIT\ntest-linux BDSCTL FIXTURES_DIRECTORY\ntest-bds BDSCTL [OFFICIAL_ZIP]\n\nローカル・CI専用。stageは転送のみ、deployはサーバーの停止と更新を行います。"
+        "cargo xtask COMMAND\n\ncheck\nregister-commands CONFIG\npackage [OUTPUT_DIR [BINARY]]\nstage SSH_HOST [COMMIT [RELEASE_TAG]]\ninstall SSH_HOST BUNDLE_DIR COMMIT\nresume SSH_HOST BUNDLE_DIR COMMIT\ndeploy SSH_HOST [COMMIT]\ndeploy SSH_HOST BUNDLE_DIR COMMIT\ntest-linux BDSCTL FIXTURES_DIRECTORY\ntest-bds BDSCTL [OFFICIAL_ZIP]\n\nローカル・CI専用。stageは転送のみ、deployはサーバーの停止と更新を行います。"
     );
 }

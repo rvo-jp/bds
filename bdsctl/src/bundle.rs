@@ -16,12 +16,22 @@ pub const ASSETS: &[&str] = &[
     "ufw-ip-history.nft.example",
     "rsyslog-bds-ip-history.conf",
 ];
+pub const INSTALLER_SCHEMA: u32 = 1;
+crate::model::text_enum! {
+    pub enum InstallAction {
+        Install => "install-bundle",
+        Upgrade => "upgrade-bundle",
+        Resume => "resume-bundle",
+    }
+}
 pub const TARGET: &str = "x86_64-unknown-linux-musl";
 pub const NAME: &str = "bdsctl-linux-x86_64";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BuildInfo {
     pub schema: u32,
+    #[serde(default)]
+    pub installer_schema: u32,
     pub commit: String,
     pub version: String,
     pub target: String,
@@ -110,7 +120,10 @@ impl Bundle {
         }
         let info: BuildInfo = util::read_json(&root.join("BUILD.json"))?;
         ensure!(
-            info.schema == 1 && info.commit == expected && info.target == TARGET,
+            info.schema == 1
+                && info.installer_schema == INSTALLER_SCHEMA
+                && info.commit == expected
+                && info.target == TARGET,
             "配布情報と指定コミットが一致しません"
         );
         ensure!(
@@ -142,6 +155,7 @@ mod tests {
             &root.join("BUILD.json"),
             &BuildInfo {
                 schema: 1,
+                installer_schema: INSTALLER_SCHEMA,
                 commit: commit.clone(),
                 version: format!("bdsctl 0.1.0 ({commit})"),
                 target: TARGET.into(),

@@ -31,7 +31,7 @@ pub enum UpdateOutcome {
     Rejected(String),
     Available(String),
     Deferred(String),
-    Applied(snapshots::Snapshot),
+    Applied { snapshot: String },
     Maintenance,
 }
 impl std::fmt::Display for UpdateOutcome {
@@ -46,7 +46,7 @@ impl std::fmt::Display for UpdateOutcome {
             Self::Deferred(id) => {
                 write!(f, "新版{id}を取得しました。停止中のため適用を保留します。")
             }
-            Self::Applied(s) => write!(f, "更新が完了しました。バックアップ: {}", s.id),
+            Self::Applied { snapshot } => write!(f, "更新が完了しました。バックアップ: {snapshot}"),
             Self::Maintenance => write!(f, "保守中のため更新をスキップします。"),
         }
     }
@@ -123,7 +123,8 @@ fn update_with(
     if util::prop(&c.server.unit, "ActiveState")? != "active" {
         return Ok(UpdateOutcome::Deferred(id));
     }
-    maintenance_locked(c, Some(candidate), snapshots::Reason::Update).map(UpdateOutcome::Applied)
+    maintenance_locked(c, Some(candidate), snapshots::Reason::Update)
+        .map(|s| UpdateOutcome::Applied { snapshot: s.id })
 }
 fn maintenance_preflight(c: &Config) -> Result<()> {
     crate::admin::ensure_available(c)?;

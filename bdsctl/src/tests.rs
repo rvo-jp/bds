@@ -304,12 +304,13 @@ fn metadata_preserving_changes_are_still_copied() {
 fn extraction_under_private_umask() {
     if std::env::var_os("BDS_TEST_PRIVATE_MASK").is_none() {
         let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "extraction_under_private_umask"])
+            .args(["--exact", "tests::extraction_under_private_umask"])
             .env("BDS_TEST_PRIVATE_MASK", "1")
             .output()
             .unwrap();
         assert!(
-            result.status.success(),
+            result.status.success()
+                && String::from_utf8_lossy(&result.stdout).contains("1 passed;"),
             "{}",
             String::from_utf8_lossy(&result.stdout)
         );

@@ -2,7 +2,7 @@
 //! A record owns its filename, permissions and durable replacement/removal policy.
 use crate::{config::Config, util};
 use anyhow::{Context, Result};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{fs, marker::PhantomData, path::PathBuf};
 
 pub(crate) struct Record<T> {
@@ -55,4 +55,25 @@ impl<T: Serialize> Record<T> {
 
 pub fn lock(c: &Config, wait_seconds: u64) -> Result<util::Lock> {
     util::Lock::acquire(&c.paths.store.join("maintenance.lock"), wait_seconds)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ProcessOwner {
+    owner: u32,
+    owner_start: String,
+    boot: String,
+}
+impl ProcessOwner {
+    pub(crate) fn current() -> Self {
+        Self {
+            owner: std::process::id(),
+            owner_start: util::process_start(std::process::id()).unwrap_or_default(),
+            boot: util::boot(),
+        }
+    }
+    pub(crate) fn is_alive(&self) -> bool {
+        self.boot == util::boot()
+            && !self.owner_start.is_empty()
+            && util::process_start(self.owner).as_deref() == Some(&self.owner_start)
+    }
 }

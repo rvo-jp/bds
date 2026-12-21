@@ -1,6 +1,6 @@
 //! Durable operation records and shared preconditions.
 use super::placement::ensure_placement_complete;
-use crate::state::Record;
+use crate::state::{ProcessOwner, Record};
 use crate::{config::Config, releases, util};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -43,26 +43,6 @@ pub(crate) const TRANSACTION: Record<Transaction> = Record::new("transaction.jso
 pub(super) const START_PERMIT: Record<ProcessOwner> = Record::new("start-permit.json", 0o600);
 pub(crate) const REBOOT_PENDING: Record<String> = Record::new("reboot-pending.json", 0o600);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ProcessOwner {
-    owner: u32,
-    owner_start: String,
-    boot: String,
-}
-impl ProcessOwner {
-    pub(super) fn current() -> Self {
-        Self {
-            owner: std::process::id(),
-            owner_start: util::process_start(std::process::id()).unwrap_or_default(),
-            boot: util::boot(),
-        }
-    }
-    pub(super) fn is_alive(&self) -> bool {
-        self.boot == util::boot()
-            && !self.owner_start.is_empty()
-            && util::process_start(self.owner).as_deref() == Some(&self.owner_start)
-    }
-}
 pub(super) fn valid_permit(c: &Config) -> bool {
     START_PERMIT.load(c).is_ok_and(|p| p.is_alive())
 }

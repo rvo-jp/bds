@@ -1,10 +1,11 @@
 //! Start and stop one systemd invocation; never supervise by polling in the background.
 use super::{
     placement::ensure_placement_complete,
-    state::{ProcessOwner, REBOOT_PENDING, START_PERMIT, ensure_ready},
+    state::{REBOOT_PENDING, START_PERMIT, ensure_ready},
 };
 use crate::{
     config::Config,
+    state::ProcessOwner,
     supervisor,
     systemd::{self, StopTarget},
     util,
