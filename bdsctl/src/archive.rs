@@ -15,6 +15,7 @@ struct Manifest {
     files: BTreeMap<String, String>,
 }
 pub fn export(c: &Config, id: &str, to: &Path) -> Result<()> {
+    let _lock = crate::state::lock(c, 0)?;
     let s = snapshots::verify(c, id)?;
     ensure!(!to.exists(), "出力ファイルが存在します");
     let release = c.paths.releases.join(&s.release);
@@ -226,7 +227,7 @@ pub fn import(c: &Config, source: &Path) -> Result<()> {
         "復元に必要な本体・設定がありません"
     );
     // Read/validate the old public configuration, but retain destination-specific paths/IDs.
-    Config::load(&work.join("config.toml"))?;
+    Config::read(&work.join("config.toml"))?;
     util::reserve(c, util::tree_bytes(&work.join("data"))?)?;
     let final_release = c.paths.releases.join(&s.release);
     if final_release.exists() {

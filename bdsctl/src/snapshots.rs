@@ -79,6 +79,7 @@ pub fn safe_relative(path: &Path) -> Result<()> {
     );
     Ok(())
 }
+#[cfg(test)]
 pub fn capture(c: &Config, release: &str) -> Result<Snapshot> {
     capture_reason(c, release, Reason::Manual)
 }
@@ -218,6 +219,7 @@ pub fn prune(c: &Config) -> Result<()> {
     Ok(())
 }
 pub fn protect(c: &Config, id: &str, value: bool) -> Result<()> {
+    let _lock = crate::state::lock(c, 0)?;
     let mut s = load(c, id)?;
     s.protected = value;
     util::json(&c.snapshots().join(id).join("snapshot.json"), &s, 0o644)

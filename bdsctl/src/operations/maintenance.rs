@@ -1,7 +1,6 @@
 //! Offline backups and updates share one stop/copy/start workflow.
 use super::{
     lifecycle::{active, ensure_clean_backup_source, notice, start, stop},
-    placement::ensure_placement_complete,
     restore::rollback,
     state::{TRANSACTION, TransactionKind, TransactionPhase, new_transaction},
 };
@@ -26,79 +25,114 @@ pub(crate) struct MaintenanceSuccess {
     reason: snapshots::Reason,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MaintenanceRequest {
-    Backup,
-    Update,
+#[derive(Debug)]
+pub enum UpdateOutcome {
+    Current,
+    Rejected(String),
+    Available(String),
+    Deferred(String),
+    Applied(snapshots::Snapshot),
+    Maintenance,
 }
-
-pub fn check(c: &Config) -> Result<Option<releases::Release>> {
-    ensure_placement_complete(c)?;
-    let (id, url) = releases::latest()?;
-    check_release(c, &id, &url)
-}
-
-fn check_release(c: &Config, id: &str, url: &str) -> Result<Option<releases::Release>> {
-    if REJECTED_RELEASE.optional(c)?.is_some_and(|r| r.id == id) {
-        return Ok(None);
+impl std::fmt::Display for UpdateOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Current => write!(f, "更新はありません。"),
+            Self::Rejected(id) => write!(
+                f,
+                "失敗済みの版{id}は適用しません。再試行はretry-updateを使用してください。"
+            ),
+            Self::Available(id) => write!(f, "新版{id}があります。取得・適用はしていません。"),
+            Self::Deferred(id) => {
+                write!(f, "新版{id}を取得しました。停止中のため適用を保留します。")
+            }
+            Self::Applied(s) => write!(f, "更新が完了しました。バックアップ: {}", s.id),
+            Self::Maintenance => write!(f, "保守中のため更新をスキップします。"),
+        }
     }
-    if !releases::newer(id, &releases::current(c)?)? {
-        return Ok(None);
-    }
-    let r = releases::download(c, id, url)?;
-    PENDING_RELEASE.save(c, &r)?;
-    Ok(Some(r))
+}
+#[derive(Clone, Copy)]
+pub(crate) enum UpdateRequest {
+    Check,
+    Apply,
+    Retry,
+    Scheduled,
 }
 
-pub fn auto_update(c: &Config) -> Result<Option<snapshots::Snapshot>> {
+pub(crate) fn check(c: &Config) -> Result<UpdateOutcome> {
+    update_with(c, UpdateRequest::Check, releases::latest)
+}
+pub(crate) fn update(c: &Config, retry: bool) -> Result<UpdateOutcome> {
+    update_with(
+        c,
+        if retry {
+            UpdateRequest::Retry
+        } else {
+            UpdateRequest::Apply
+        },
+        releases::latest,
+    )
+}
+pub(crate) fn auto_update(c: &Config) -> Result<UpdateOutcome> {
     auto_update_with(c, releases::latest)
 }
-
+/// Isolated acceptance tests provide a cached source through this same workflow.
 pub fn auto_update_with(
     c: &Config,
     latest: impl FnOnce() -> Result<(String, String)>,
-) -> Result<Option<snapshots::Snapshot>> {
-    let _lock = crate::state::lock(c, c.maintenance.lock_wait_seconds)?;
-    if crate::admin::in_maintenance(c) {
-        eprintln!("保守中のため更新確認をスキップします");
-        return Ok(None);
+) -> Result<UpdateOutcome> {
+    update_with(c, UpdateRequest::Scheduled, latest)
+}
+fn update_with(
+    c: &Config,
+    request: UpdateRequest,
+    latest: impl FnOnce() -> Result<(String, String)>,
+) -> Result<UpdateOutcome> {
+    let scheduled = matches!(request, UpdateRequest::Scheduled);
+    let _lock = crate::state::lock(
+        c,
+        if scheduled {
+            c.maintenance.lock_wait_seconds
+        } else {
+            0
+        },
+    )?;
+    if scheduled && crate::admin::in_maintenance(c) {
+        return Ok(UpdateOutcome::Maintenance);
     }
     maintenance_preflight(c)?;
-    releases::cleanup_downloads(c)?;
     let (id, url) = latest()?;
-    let Some(candidate) = check_release(c, &id, &url)? else {
-        return Ok(None);
-    };
-    // A timer must not undo a manual stop or interfere with startup/shutdown.
-    if util::prop(&c.server.unit, "ActiveState")? != "active" {
-        eprintln!(
-            "更新版{}を取得しました。サーバーが稼働していないため適用を保留します",
-            candidate.id
-        );
-        return Ok(None);
+    // Read even when no update is available: malformed state is never silently discarded.
+    let rejected = REJECTED_RELEASE.optional(c)?;
+    if !releases::newer(&id, &releases::current(c)?)? {
+        return Ok(UpdateOutcome::Current);
     }
-    maintenance_locked(c, Some(candidate), snapshots::Reason::Update).map(Some)
+    if rejected.is_some_and(|r| r.id == id) && !matches!(request, UpdateRequest::Retry) {
+        return Ok(UpdateOutcome::Rejected(id));
+    }
+    if matches!(request, UpdateRequest::Check) {
+        return Ok(UpdateOutcome::Available(id));
+    }
+    releases::cleanup_downloads(c)?;
+    let candidate = releases::download(c, &id, &url)?;
+    PENDING_RELEASE.save(c, &candidate)?;
+    if matches!(request, UpdateRequest::Retry) {
+        REJECTED_RELEASE.remove(c)?;
+    }
+    // Explicit and scheduled updates both preserve a manually stopped server.
+    if util::prop(&c.server.unit, "ActiveState")? != "active" {
+        return Ok(UpdateOutcome::Deferred(id));
+    }
+    maintenance_locked(c, Some(candidate), snapshots::Reason::Update).map(UpdateOutcome::Applied)
 }
-
 fn maintenance_preflight(c: &Config) -> Result<()> {
     crate::admin::ensure_available(c)?;
     super::state::ensure_ready(c)
 }
-
-pub fn maintenance(c: &Config, request: MaintenanceRequest) -> Result<snapshots::Snapshot> {
+pub(crate) fn backup(c: &Config) -> Result<snapshots::Snapshot> {
     let _lock = crate::state::lock(c, 0)?;
     maintenance_preflight(c)?;
-    let candidate = if request == MaintenanceRequest::Update {
-        REJECTED_RELEASE.remove(c)?;
-        check(c)?
-    } else {
-        None
-    };
-    let reason = match request {
-        MaintenanceRequest::Backup => snapshots::Reason::Manual,
-        MaintenanceRequest::Update => snapshots::Reason::Update,
-    };
-    maintenance_locked(c, candidate, reason)
+    maintenance_locked(c, None, snapshots::Reason::Manual)
 }
 
 fn maintenance_locked(
@@ -272,41 +306,57 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
     #[test]
-    fn corrupt_rejected_release_must_stop_update() {
-        let root =
-            std::env::temp_dir().join(format!("bds-audit-rejected-{}", util::nonce().unwrap()));
+    fn queries_and_current_updates_do_not_download_stop_or_create_records() {
+        let root = std::env::temp_dir().join(format!("bds-update-{}", util::nonce().unwrap()));
         let _cleanup = util::CleanupDir(root.clone());
         let mut c = Config::default();
         c.paths.store = root.join("store");
         c.paths.releases = root.join("releases");
         fs::create_dir_all(c.state()).unwrap();
         fs::create_dir_all(c.paths.releases.join("1.2.3.4")).unwrap();
-        fs::create_dir_all(c.paths.releases.join("1.2.3.5")).unwrap();
         symlink("1.2.3.4", c.current()).unwrap();
-        let url = releases::download_url("1.2.3.5");
-        util::json(
-            &c.paths.releases.join("1.2.3.5/release.json"),
-            &releases::Release {
-                id: "1.2.3.5".into(),
-                url: url.clone(),
-                sha256: "fixture".into(),
-            },
-            0o644,
-        )
-        .unwrap();
+        let run = |request, id: &str| {
+            update_with(&c, request, || {
+                Ok((id.into(), "not a downloadable URL".into()))
+            })
+        };
+        assert!(matches!(
+            run(UpdateRequest::Check, "1.2.3.5").unwrap(),
+            UpdateOutcome::Available(_)
+        ));
+        for request in [
+            UpdateRequest::Apply,
+            UpdateRequest::Scheduled,
+            UpdateRequest::Retry,
+        ] {
+            assert!(matches!(
+                run(request, "1.2.3.4").unwrap(),
+                UpdateOutcome::Current
+            ));
+        }
+        assert!(!PENDING_RELEASE.exists(&c));
+        assert!(!TRANSACTION.exists(&c));
+        REJECTED_RELEASE
+            .save(
+                &c,
+                &releases::Release {
+                    id: "1.2.3.5".into(),
+                    url: "fixture".into(),
+                    sha256: "fixture".into(),
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            run(UpdateRequest::Apply, "1.2.3.5").unwrap(),
+            UpdateOutcome::Rejected(_)
+        ));
+        assert!(matches!(
+            run(UpdateRequest::Check, "1.2.3.5").unwrap(),
+            UpdateOutcome::Rejected(_)
+        ));
         fs::write(REJECTED_RELEASE.path(&c), "broken-json").unwrap();
-        let result = check_release(&c, "1.2.3.5", &url);
-        assert!(
-            result.is_err(),
-            "corrupted rejection record was ignored; update candidate returned: {result:?}"
-        );
-        fs::remove_file(REJECTED_RELEASE.path(&c)).unwrap();
-        let candidate = check_release(&c, "1.2.3.5", &url).unwrap().unwrap();
-        REJECTED_RELEASE.save(&c, &candidate).unwrap();
-        assert!(check_release(&c, "1.2.3.5", &url).unwrap().is_none());
-        fs::remove_file(REJECTED_RELEASE.path(&c)).unwrap();
-        fs::create_dir(REJECTED_RELEASE.path(&c)).unwrap();
-        assert!(check_release(&c, "1.2.3.5", &url).is_err());
+        assert!(run(UpdateRequest::Apply, "1.2.3.5").is_err());
+        assert!(run(UpdateRequest::Retry, "1.2.3.5").is_err());
     }
     #[test]
     fn backup_preflight_does_not_depend_on_download_cleanup() {

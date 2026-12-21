@@ -1,5 +1,6 @@
 mod acceptance;
 mod command;
+mod discord;
 mod distribution;
 use anyhow::{Context, Result, bail, ensure};
 use command::{cmd, root};
@@ -47,6 +48,10 @@ fn run() -> Result<()> {
                 c.current_dir(root()).args(arguments);
                 println!("{}", command::run(c)?);
             }
+        }
+        "register-commands" => {
+            ensure!(args.len() == 2, "register-commands CONFIG");
+            discord::register(Path::new(value(1)?))?;
         }
         "package" => {
             ensure!(args.len() <= 3, "package [OUTPUT_DIR [BINARY]]");
@@ -97,6 +102,6 @@ fn run() -> Result<()> {
 }
 fn help() {
     println!(
-        "cargo xtask COMMAND\n\ncheck\npackage [OUTPUT_DIR [BINARY]]\nstage SSH_HOST [COMMIT [RELEASE_TAG]]\ninstall SSH_HOST BUNDLE_DIR COMMIT\ndeploy SSH_HOST [COMMIT]\ndeploy SSH_HOST BUNDLE_DIR COMMIT\ntest-linux BDSCTL FIXTURES_DIRECTORY\ntest-bds BDSCTL [OFFICIAL_ZIP]\n\nローカル・CI専用。stageは転送のみ、deployはサーバーの停止と更新を行います。"
+        "cargo xtask COMMAND\n\ncheck\nregister-commands CONFIG\npackage [OUTPUT_DIR [BINARY]]\nstage SSH_HOST [COMMIT [RELEASE_TAG]]\ninstall SSH_HOST BUNDLE_DIR COMMIT\ndeploy SSH_HOST [COMMIT]\ndeploy SSH_HOST BUNDLE_DIR COMMIT\ntest-linux BDSCTL FIXTURES_DIRECTORY\ntest-bds BDSCTL [OFFICIAL_ZIP]\n\nローカル・CI専用。stageは転送のみ、deployはサーバーの停止と更新を行います。"
     );
 }

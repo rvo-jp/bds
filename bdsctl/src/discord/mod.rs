@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, io::Read};
+use std::fs;
 const CONFIRM_SECONDS: u64 = 60;
 const DISPATCH_SECONDS: u64 = 120;
 crate::model::text_enum! {
@@ -366,20 +366,8 @@ pub fn execute(c: &Config, kind: &str) -> Result<()> {
     let _ = util::webhook(&c.paths.webhook_file, &o.message);
     result
 }
-pub fn register(c: &Config) -> Result<()> {
-    ensure!(c.discord.enabled, "Discord設定が必要です");
-    let mut token = String::new();
-    std::io::stdin().take(1024).read_to_string(&mut token)?;
-    let token = token.trim();
-    ensure!(
-        !token.is_empty() && !token.contains(['\r', '\n']),
-        "Bot Tokenを標準入力に渡してください"
-    );
-    let url = format!(
-        "https://discord.com/api/v10/applications/{}/guilds/{}/commands",
-        c.discord.application_id, c.discord.guild_id
-    );
-    let commands: Vec<_> = Action::ALL
+pub fn command_definitions() -> Vec<Value> {
+    Action::ALL
         .iter()
         .copied()
         .map(|action| {
@@ -388,21 +376,14 @@ pub fn register(c: &Config) -> Result<()> {
                 "type": 1, "default_member_permissions": null, "dm_permission": false,
             })
         })
-        .collect();
-    ensure!(
-        util::https_agent(15)
-            .put(&url)
-            .header("Authorization", format!("Bot {token}"))
-            .send_json(commands)
-            .is_ok(),
-        "コマンド登録に失敗しました。Token・アプリ・サーバーIDを確認してください"
-    );
-    Ok(())
+        .collect()
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+    use std::io::Read;
     #[test]
     fn signatures() {
         let key = SigningKey::from_bytes(&[7; 32]);

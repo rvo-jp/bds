@@ -7,6 +7,7 @@ macro_rules! text_enum {
             $($(#[$variant_meta])* #[serde(rename = $text)] $variant),+
         }
         impl $name {
+            #[allow(dead_code)] // Not every closed vocabulary needs enumeration.
             pub const ALL: &'static [Self] = &[$(Self::$variant),+];
             pub fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $text),+ }

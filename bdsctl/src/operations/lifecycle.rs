@@ -101,11 +101,7 @@ fn start_wait(c: &Config) -> Result<()> {
     Err(crate::startup::failed_attempt(c, previous.as_deref())?.into())
 }
 
-pub fn maintenance_notice(c: &Config, message: &str) -> Result<()> {
-    notice(c, message)
-}
-
-pub(super) fn notice(c: &Config, message: &str) -> Result<()> {
+pub(crate) fn notice(c: &Config, message: &str) -> Result<()> {
     if active(c)? {
         let n = c.maintenance.notice_seconds;
         supervisor::command(

@@ -49,7 +49,7 @@ fn delayed_start(args: &[String]) -> anyhow::Result<()> {
     use std::{os::unix::process::CommandExt, time::Duration};
     anyhow::ensure!(args.len() == 3, "_delayed-start BDSCTL CONFIG");
     std::thread::sleep(Duration::from_secs(21));
-    Err(cmd!(&args[1], "--config", &args[2], "start-check")
+    Err(cmd!(&args[1], "--isolated-config", &args[2], "start-check")
         .exec()
         .into())
 }

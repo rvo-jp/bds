@@ -272,7 +272,7 @@ impl Fixture {
         Ok(())
     }
     pub fn ctl_command(&self, args: &[&str]) -> std::process::Command {
-        let mut c = cmd!(&self.binary, "--config", &self.config_path);
+        let mut c = cmd!(&self.binary, "--isolated-config", &self.config_path);
         c.args(args);
         c
     }

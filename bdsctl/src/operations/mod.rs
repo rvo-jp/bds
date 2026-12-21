@@ -6,19 +6,19 @@ mod recovery;
 mod restore;
 mod state;
 
-pub use crate::state::lock;
-pub use lifecycle::{
-    active, ensure_clean_backup_source, ensure_stopped, maintenance_notice, reboot, restart, start,
-    stop,
+pub(crate) use lifecycle::{
+    active, ensure_stopped, notice as maintenance_notice, reboot, restart, start, stop,
 };
-pub use maintenance::{
-    MaintenanceRequest, auto_update, auto_update_with, capacity_preflight, check, daily,
-    maintenance,
-};
-pub use placement::{init, init_with};
-pub use recovery::{recover, start_check};
-pub use restore::restore;
-pub use state::{Transaction, TransactionKind, TransactionPhase};
+#[cfg(test)]
+pub(crate) use maintenance::capacity_preflight;
+pub use maintenance::{UpdateOutcome, auto_update_with};
+pub(crate) use maintenance::{auto_update, backup, check, daily, update};
+pub(crate) use placement::init;
+pub use placement::init_with;
+pub(crate) use recovery::{recover, start_check};
+pub(crate) use restore::restore;
+#[cfg(test)]
+pub(crate) use state::{Transaction, TransactionKind, TransactionPhase};
 
 pub(crate) use maintenance::{PENDING_RELEASE, REJECTED_RELEASE, SUCCESS};
 pub(crate) use placement::{PLACEMENT, ensure_empty_destination, publish_initial_data};

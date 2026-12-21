@@ -14,7 +14,7 @@ pub struct Config {
     pub maintenance: Maintenance,
     pub discord: Discord,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Paths {
     pub store: PathBuf,
@@ -110,9 +110,43 @@ impl Default for Discord {
 }
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
+        let c = Self::read(path)?;
+        ensure!(
+            c.standard_layout(),
+            "本番の保存先・実行ユーザー・systemd定義名は標準配置を使用してください"
+        );
+        Ok(c)
+    }
+    pub(crate) fn read(path: &Path) -> Result<Self> {
         let c: Self = toml::from_str(&fs::read_to_string(path).context("設定を読み込めません")?)?;
         c.validate()?;
         Ok(c)
+    }
+    /// Internal adapter for isolated acceptance tests; normal settings always use load().
+    #[doc(hidden)]
+    pub fn load_isolated(path: &Path) -> Result<Self> {
+        Self::read(path)
+    }
+    pub(crate) fn standard_layout(&self) -> bool {
+        let default = Self::default();
+        self.paths == default.paths
+            && self.server.user == default.server.user
+            && self.server.unit == default.server.unit
+    }
+    pub(crate) fn config_argument(&self) -> &'static str {
+        if self.standard_layout() {
+            "--config"
+        } else {
+            "--isolated-config"
+        }
+    }
+    pub(crate) fn default_settings() -> Result<String> {
+        let mut settings = toml::Value::try_from(Self::default())?;
+        settings.as_table_mut().unwrap().remove("paths");
+        for key in ["user", "unit"] {
+            settings["server"].as_table_mut().unwrap().remove(key);
+        }
+        Ok(toml::to_string_pretty(&settings)?)
     }
     pub fn data(&self) -> PathBuf {
         self.paths.store.join("data")

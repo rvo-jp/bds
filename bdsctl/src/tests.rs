@@ -1,4 +1,4 @@
-use bdsctl::{config::Config, discord, releases, setup, snapshots, util};
+use crate::{config::Config, discord, releases, setup, snapshots, util};
 use serde_json::json;
 use std::{
     fs,
@@ -389,12 +389,12 @@ fn daily_retention_is_not_consumed_by_update_or_manual_backups() {
 #[test]
 fn maintenance_guard_survives_reload_and_rejects_corrupt_record() {
     let f = Fixture::new();
-    let p = bdsctl::admin::mode_path(&f.c);
+    let p = crate::admin::mode_path(&f.c);
     util::atomic(&p, b"broken record", 0o644).unwrap();
-    assert!(bdsctl::admin::ensure_available(&f.c).is_err());
-    assert!(bdsctl::admin::in_maintenance(&f.c.clone()));
+    assert!(crate::admin::ensure_available(&f.c).is_err());
+    assert!(crate::admin::in_maintenance(&f.c.clone()));
     fs::remove_file(p).unwrap();
-    bdsctl::admin::ensure_available(&f.c).unwrap();
+    crate::admin::ensure_available(&f.c).unwrap();
 }
 #[test]
 fn preflight_rejects_missing_candidate_and_insufficient_space_without_changes() {
@@ -408,9 +408,9 @@ fn preflight_rejects_missing_candidate_and_insufficient_space_without_changes() 
         url: "fixture".into(),
         sha256: "fixture".into(),
     };
-    assert!(bdsctl::operations::capacity_preflight(&f.c, Some(&r)).is_err());
+    assert!(crate::operations::capacity_preflight(&f.c, Some(&r)).is_err());
     f.c.maintenance.minimum_free_mib = u64::MAX;
-    assert!(bdsctl::operations::capacity_preflight(&f.c, None).is_err());
+    assert!(crate::operations::capacity_preflight(&f.c, None).is_err());
     assert_eq!(
         fs::read_to_string(f.c.data().join("world")).unwrap(),
         "data"
@@ -431,7 +431,7 @@ fn old_snapshot_metadata_remains_readable_as_manual() {
         snapshots::load(&f.c, &s.id).unwrap().reason,
         snapshots::Reason::Manual
     );
-    assert!(bdsctl::admin::snapshot_line(&s).contains("JST"));
+    assert!(crate::admin::snapshot_line(&s).contains("JST"));
 }
 
 #[test]
@@ -440,7 +440,7 @@ fn discord_explains_maintenance_without_creating_a_job() {
     f.c.discord.application_id = "1".into();
     f.c.discord.guild_id = "2".into();
     f.c.discord.allowed_users = vec!["4".into()];
-    util::atomic(&bdsctl::admin::mode_path(&f.c), b"maintenance", 0o644).unwrap();
+    util::atomic(&crate::admin::mode_path(&f.c), b"maintenance", 0o644).unwrap();
     let request = json!({"application_id":"1","guild_id":"2","member":{"user":{"id":"4"}},"type":2,"data":{"name":"restart"}});
     let (reply, launch) = discord::handle(&f.c, &request).unwrap();
     assert!(launch.is_none());
@@ -475,7 +475,7 @@ fn live_capacity_estimate_tolerates_leveldb_file_replacement() {
     let result = (|| -> anyhow::Result<()> {
         for _ in 0..300 {
             assert!(util::estimate_tree_bytes(&f.c.data())? >= 11);
-            bdsctl::operations::capacity_preflight(&f.c, None)?;
+            crate::operations::capacity_preflight(&f.c, None)?;
         }
         Ok(())
     })();
@@ -501,24 +501,24 @@ fn capacity_includes_missing_execution_copies_once_and_reuses_existing_versions(
     };
     budget(&mut f.c, 24);
     // 24 MiB can fit either version, but cannot fit both missing execution copies.
-    assert!(bdsctl::operations::capacity_preflight(&f.c, Some(&new)).is_err());
-    assert!(bdsctl::operations::capacity_preflight(&f.c, Some(&old)).is_ok());
+    assert!(crate::operations::capacity_preflight(&f.c, Some(&new)).is_err());
+    assert!(crate::operations::capacity_preflight(&f.c, Some(&old)).is_ok());
     assert!(!f.c.paths.store.join("engine").exists());
     assert!(!f.c.state().join("transaction.json").exists());
     assert!(!f.c.state().join("rejected-release.json").exists());
     f.c.maintenance.minimum_free_mib = 0;
     releases::prepare(&f.c, &old.id).unwrap();
     budget(&mut f.c, 24);
-    assert!(bdsctl::operations::capacity_preflight(&f.c, Some(&new)).is_ok());
+    assert!(crate::operations::capacity_preflight(&f.c, Some(&new)).is_ok());
     budget(&mut f.c, 8);
-    assert!(bdsctl::operations::capacity_preflight(&f.c, Some(&new)).is_err());
+    assert!(crate::operations::capacity_preflight(&f.c, Some(&new)).is_err());
     f.c.maintenance.minimum_free_mib = 0;
     releases::prepare(&f.c, &new.id).unwrap();
     budget(&mut f.c, 8);
-    assert!(bdsctl::operations::capacity_preflight(&f.c, Some(&new)).is_ok());
+    assert!(crate::operations::capacity_preflight(&f.c, Some(&new)).is_ok());
     fs::remove_dir_all(releases::working(&f.c, &old.id)).unwrap();
     budget(&mut f.c, 8);
-    assert!(bdsctl::operations::capacity_preflight(&f.c, None).is_err());
+    assert!(crate::operations::capacity_preflight(&f.c, None).is_err());
     assert_eq!(
         fs::read_to_string(f.c.data().join("worlds/data")).unwrap(),
         "live-world"
@@ -527,7 +527,7 @@ fn capacity_includes_missing_execution_copies_once_and_reuses_existing_versions(
 
 #[test]
 fn operation_records_keep_the_existing_wire_format_and_reject_unknown_states() {
-    use bdsctl::operations::{Transaction, TransactionKind, TransactionPhase};
+    use crate::operations::{Transaction, TransactionKind, TransactionPhase};
     let record = json!({
         "id":"20261031-000000", "kind":"maintenance", "phase":"applying",
         "old_release":"1.2.3.4", "snapshot":"20261030-000000", "was_active":true,
@@ -560,27 +560,6 @@ fn corrupt_discord_job_is_not_overwritten_by_a_new_request() {
         assert!(discord::handle(&f.c, &request).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
     }
-}
-
-#[test]
-fn config_defaults_are_generated_without_a_config_file_and_examples_only_override_discord() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_bdsctl"))
-        .arg("--default-config")
-        .current_dir(std::env::temp_dir())
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let defaults: Config = toml::from_str(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
-    defaults.validate().unwrap();
-    let expected = serde_json::to_value(Config::default()).unwrap();
-    assert_eq!(serde_json::to_value(defaults).unwrap(), expected);
-    let example: Config = toml::from_str(include_str!("../assets/bds.toml.example")).unwrap();
-    example.validate().unwrap();
-    let example = serde_json::to_value(example).unwrap();
-    for section in ["paths", "server", "maintenance"] {
-        assert_eq!(example[section], expected[section]);
-    }
-    assert_eq!(example["discord"]["enabled"], true);
 }
 
 #[test]

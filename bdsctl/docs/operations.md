@@ -58,7 +58,7 @@
 
 BDSの停止を確認してから`sudo bdsctl recover`を実行します。稼働中・起動中・停止中に手動で実行すると、変更前に拒否します。起動前にも復旧処理が走ります。systemdの起動待ちは無制限で、全件検証・コピーを起動確認用の短い制限時間で打ち切りません。BDS起動後の接続受付・応答確認には監督内の期限が適用されます。復旧が進まない場合はディスク容量・I/O・記録を調べ、無条件にプロセスを強制終了しないでください。記録やバックアップが壊れていれば、無理に起動せず停止します。`transaction.json`の削除だけで復旧したことにはなりません。
 
-更新版の起動失敗で巻き戻した場合は、その版を`rejected-release.json`に記録します。自動では同じ版を適用しません。原因を直して明示的に再試行するときは`sudo bdsctl update`を実行します。
+更新版の起動失敗で巻き戻した場合は、その版を`rejected-release.json`に記録します。自動では同じ版を適用しません。原因を直して明示的に再試行するときは`sudo bdsctl retry-update`を実行します。
 
 ## Discord操作が「結果不明」で次の操作を受け付けない
 
@@ -113,14 +113,14 @@ sudo bdsctl status
 
 `config.toml`にApplication ID・Public Key・DiscordサーバーID・許可ユーザーまたはロールを設定します。Caddyは[設定例](../assets/Caddyfile.example)を基に`/interactions`をループバックの受付へ転送します。Webhook URLは`/etc/bds/webhook`へ保存し、root:bds-notify・640で管理します。
 
-コマンド登録時だけBot Tokenを標準入力で渡します。Tokenは保存せず、シェル履歴へ書きません。次の操作は同じアプリの対象Discordサーバー向けコマンド一覧を`restart`と`reboot`へ置き換えます。
-
-```bash
-read -r -s -p 'Bot Token: ' BDS_REGISTER_TOKEN; printf '\n'
-printf '%s' "$BDS_REGISTER_TOKEN" | sudo bdsctl register-commands
-unset BDS_REGISTER_TOKEN
-```
+Discordコマンドの登録は、開発PCで[xtaskの登録手順](../../xtask/README.md#discordコマンド登録)を使います。Bot TokenをVPSへ渡す必要はありません。
 
 `/restart`はMinecraft、`/reboot`はOSの再起動です。同じ許可設定を使い、操作した本人が60秒以内に確認します。Discord側のコマンド表示・実行権限も設定してください。サーバー側は実行時にも認可し、確認の再利用や連続操作を拒否します。
 
 入退室通知は`Steve がログインしました。`・`Steve がログアウトしました。`、正常保存・停止後は`サーバーが停止しました。`です。通知は上限付きで送信し、終了時の送信待ちにも期限があります。送信失敗で正常保存の判定を変えません。
+
+## 更新の手動操作
+
+`check-update`は新版の有無を表示するだけで、取得・候補記録・停止を行いません。`update`は新版がある場合だけ取得し、稼働中なら予告・停止・保存・適用まで行います。新版がなければ停止しません。失敗済み版は`retry-update`で明示的に再試行します。停止中は取得後の適用を保留し、Minecraftを勝手に起動しません。
+
+本番は標準配置を使用します。以前の設定ファイルに標準値の`paths`・実行ユーザー・systemd定義名が記載されていても読み込めます。これらの変更は通常設定では受け付けません。

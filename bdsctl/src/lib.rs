@@ -1,13 +1,13 @@
-pub mod admin;
-pub mod archive;
+mod admin;
+mod archive;
 pub mod bundle;
 pub mod config;
 pub mod discord;
-pub mod installation;
+mod installation;
 pub mod operations;
 pub mod releases;
 pub mod setup;
-pub mod snapshots;
+mod snapshots;
 pub mod startup;
 pub mod supervisor;
 pub mod util;
@@ -20,3 +20,9 @@ mod state;
 mod signals;
 
 mod systemd;
+
+mod cli;
+pub use cli::run;
+
+#[cfg(test)]
+mod tests;

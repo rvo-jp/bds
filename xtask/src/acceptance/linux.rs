@@ -429,7 +429,7 @@ fn maintenance(f: &mut Fixture) -> Result<String> {
     fs::write(&path, toml::to_string_pretty(&config)?)?;
     let commands = fs::read(f.data().join("worlds/commands.log"))?;
     let invocation = f.status()?["invocation"].clone();
-    let rejected = command::output(cmd!(&f.binary, "--config", path, "backup"))?;
+    let rejected = command::output(cmd!(&f.binary, "--isolated-config", path, "backup"))?;
     ensure!(
         !rejected.status.success() && rejected.stderr.contains("空き容量"),
         "容量不足が拒否されません"
@@ -766,7 +766,7 @@ fn archives_and_init(f: &mut Fixture) -> Result<()> {
     let file = f.root.join("restore.toml");
     fs::write(&file, toml::to_string_pretty(&config)?)?;
     let ctl = |args: &[&str]| {
-        let mut c = cmd!(&f.binary, "--config", &file);
+        let mut c = cmd!(&f.binary, "--isolated-config", &file);
         c.args(args);
         command::run(c)
     };
@@ -782,7 +782,7 @@ fn archives_and_init(f: &mut Fixture) -> Result<()> {
     );
     let mut c = cmd!(
         &f.binary,
-        "--config",
+        "--isolated-config",
         &file,
         "import-package",
         f.root.join("snapshot.tar.zst")
@@ -843,7 +843,7 @@ fn archives_and_init(f: &mut Fixture) -> Result<()> {
     ensure!(
         !command::output(cmd!(
             &f.binary,
-            "--config",
+            "--isolated-config",
             &file,
             "import-package",
             f.root.join("tampered.tar.zst")
@@ -874,7 +874,7 @@ fn archives_and_init(f: &mut Fixture) -> Result<()> {
     ensure!(
         !command::output(cmd!(
             &f.binary,
-            "--config",
+            "--isolated-config",
             &file,
             "import-package",
             f.root.join("unsafe.tar.zst")
@@ -937,15 +937,15 @@ fn archives_and_init(f: &mut Fixture) -> Result<()> {
     fs::remove_file(config.current())?;
     let record = value!({"release":"1.2.3.4","stage":".import-interrupted"});
     save(&marker, &record)?;
-    command::run(cmd!(&f.binary, "--config", &file, "recover"))?;
+    command::run(cmd!(&f.binary, "--isolated-config", &file, "recover"))?;
     save(&marker, &record)?;
-    command::run(cmd!(&f.binary, "--config", &file, "recover"))?;
+    command::run(cmd!(&f.binary, "--isolated-config", &file, "recover"))?;
     fs::remove_file(config.current())?;
     ensure!(
-        !command::output(cmd!(&f.binary, "--config", &file, "recover"))?
+        !command::output(cmd!(&f.binary, "--isolated-config", &file, "recover"))?
             .status
             .success()
-            && !command::output(cmd!(&f.binary, "--config", &file, "init"))?
+            && !command::output(cmd!(&f.binary, "--isolated-config", &file, "init"))?
                 .status
                 .success()
             && fs::read_to_string(preserved)? == "preserve edits",

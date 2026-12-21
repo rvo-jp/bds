@@ -73,7 +73,12 @@ fn managed_directory(key: &str, base: &Path, path: &Path, mode: u32) -> String {
 pub fn units(c: &Config, binary: &Path, config: &Path) -> Result<BTreeMap<String, String>> {
     crate::config::valid_absolute(binary)?;
     crate::config::valid_absolute(config)?;
-    let exec = format!("{} --config {}", quote(binary), quote(config));
+    let exec = format!(
+        "{} {} {}",
+        quote(binary),
+        c.config_argument(),
+        quote(config)
+    );
     let manager_exit = crate::startup::PREVENT_RESTART_EXIT_STATUS;
     let runtime_directory = managed_directory(
         "RuntimeDirectory",

@@ -12,6 +12,16 @@ cargo xtask check
 
 整形、workspace全体のClippy・Rust試験、試験用実行ファイルのビルドをまとめます。`bdsctl/`の本番用依存はxtaskに依存しません。
 
+## Discordコマンド登録
+
+開発PCに置いた公開管理設定を使います。登録内容はbdsctlの操作一覧と共有し、対象Discordサーバーのコマンド一覧を`restart`と`reboot`へ置き換えます。Bot Tokenは登録時だけ標準入力から読み、保存しません。シェル履歴へTokenを書かないでください。
+
+```bash
+read -r -s -p 'Bot Token: ' BDS_REGISTER_TOKEN; printf '\n'
+printf '%s' "$BDS_REGISTER_TOKEN" | cargo xtask register-commands ./bds.toml
+unset BDS_REGISTER_TOKEN
+```
+
 ## 配布
 
 Git・認証済みGitHub CLI・SSHを使用します。ホスト名とSSH鍵は実環境へ置き換えます。
