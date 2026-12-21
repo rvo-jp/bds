@@ -7,7 +7,7 @@ pub fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" {
         println!(
-            "bdsctl [--config /etc/bds/config.toml] COMMAND\n--default-config（既定設定を表示）\n\nstatus | status-json | inventory | maintenance-begin | maintenance-end | console TEXT | backup | daily | restart | reboot | update | retry-update | check-update | auto-update\nsnapshots | verify ID | protect ID | unprotect ID | restore ID | export ID FILE\ninit | import-package FILE | recover | supervise | discord\nprepare-directories | generate-units DIR [BINARY]\nbundle-check BUNDLE COMMIT | install-bundle BUNDLE COMMIT | upgrade-bundle BUNDLE COMMIT | resume-bundle BUNDLE COMMIT\n\n破壊を伴う操作・インストール操作はroot専用です。コマンドを省略すると何も変更しません。"
+            "bdsctl [--config /etc/bds/config.toml] COMMAND\n--default-config（既定設定を表示）\n\nstatus | status-json | network-check | inventory | maintenance-begin | maintenance-end | console TEXT | backup | daily | restart | reboot | update | retry-update | check-update | auto-update\nsnapshots | verify ID | protect ID | unprotect ID | restore ID | export ID FILE\ninit | import-package FILE | recover | supervise | discord\nprepare-directories | generate-units DIR [BINARY]\nbundle-check BUNDLE COMMIT | install-bundle BUNDLE COMMIT | upgrade-bundle BUNDLE COMMIT | resume-bundle BUNDLE COMMIT\n\n破壊を伴う操作・インストール操作はroot専用です。コマンドを省略すると何も変更しません。"
         );
         return Ok(());
     }
@@ -91,6 +91,10 @@ pub fn run() -> Result<()> {
         "status" => {
             util::root()?;
             admin::status(&c)?;
+        }
+        "network-check" => {
+            util::root()?;
+            crate::network::preflight(&c)?;
         }
         "status-json" => {
             println!(

@@ -15,6 +15,7 @@ Linux上のMinecraft Bedrock Dedicated Serverを、少ない常駐処理で管�
 
 ```sh
 sudo bdsctl status
+sudo bdsctl network-check
 sudo bdsctl console 'list'
 sudo bdsctl restart
 sudo bdsctl backup
@@ -25,6 +26,8 @@ sudo bdsctl maintenance-end
 ```
 
 `status`の成功は情報取得の成功です。実際のクライアントから接続できることは、Minecraftで確認してください。コンソールの実行結果はMinecraftのログへ出ます。
+
+`network-check`は要求時だけTCP/UDP設定・UFWの公開受信指定・IPBAN/IP履歴の受信対象ポートを部分照合し、一致・不一致・未確認を表示します。外部からの参加成功は保証しません。
 
 `check-update`は新版の有無だけを確認します。`update`は新版がある場合だけ取得・適用し、失敗済みの版を明示的に再試行する場合は`retry-update`を使います。元から停止中なら取得後の適用を保留します。
 

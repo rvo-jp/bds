@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-pub fn run_all() -> Result<()> {
+pub fn run_all(binary: &std::path::Path) -> Result<()> {
     linux_root()?;
     for kind in ["ban", "history", "config"] {
         let output = command::run(cmd!(
@@ -23,6 +23,17 @@ pub fn run_all() -> Result<()> {
         ))?;
         println!("{output}");
     }
+    println!(
+        "{}",
+        command::run(cmd!(
+            "unshare",
+            "--net",
+            std::env::current_exe()?,
+            "_network",
+            "network-check",
+            binary
+        ))?
+    );
     Ok(())
 }
 fn private() -> Result<()> {
@@ -36,6 +47,9 @@ fn private() -> Result<()> {
 pub fn inside(args: &[String]) -> Result<()> {
     private()?;
     match args.first().map(String::as_str) {
+        Some("network-check") => network_check(std::path::Path::new(
+            args.get(1).context("BDSCTLが必要です")?,
+        )),
         Some("ban") => ban(),
         Some("history") => history(),
         Some("config") => super::network_config::run(),
@@ -53,6 +67,48 @@ pub fn inside(args: &[String]) -> Result<()> {
         }
         _ => anyhow::bail!("不明なネットワーク試験"),
     }
+}
+fn network_check(binary: &std::path::Path) -> Result<()> {
+    let work = command::temporary("bds-network-check-")?;
+    let mut config = bdsctl::config::Config::default();
+    config.paths.store = work.0.canonicalize()?.join("store");
+    fs::create_dir_all(config.data())?;
+    fs::write(
+        config.data().join("server.properties"),
+        "transport=nethernet\nserver-port=19132\nserver-udp-ports=19132\n",
+    )?;
+    let path = work.0.join("config.toml");
+    fs::write(&path, toml::to_string_pretty(&config)?)?;
+    for name in ["ufw-ipban.nft.example", "ufw-ip-history.nft.example"] {
+        apply(&fs::read_to_string(asset(name))?)?;
+    }
+    let before = table("bds_ipban")?;
+    let history_before = table("bds_ip_history")?;
+    let output = command::run(cmd!(binary, "--isolated-config", &path, "network-check"))?;
+    for name in ["bds_ipban", "bds_ip_history"] {
+        ensure!(
+            output.contains(&format!("[一致] {name}のudp受信ポート")),
+            "稼働中のnftablesと照合できません: {output}\n{before}\n{history_before}"
+        );
+    }
+    ensure!(
+        table("bds_ipban")? == before && table("bds_ip_history")? == history_before,
+        "通信設定チェックが規則を変更しました"
+    );
+    fs::write(
+        config.data().join("server.properties"),
+        "transport=nethernet\nserver-udp-ports=19132-19133:32000-32000\n",
+    )?;
+    ensure!(
+        !command::output(cmd!(binary, "--isolated-config", &path, "network-check"))?
+            .status
+            .success(),
+        "矛盾するUDP範囲を拒否しません"
+    );
+    println!(
+        "PASS on-demand network configuration check reads actual nftables selectors without mutation and rejects invalid UDP mappings"
+    );
+    Ok(())
 }
 fn asset(name: &str) -> std::path::PathBuf {
     command::root().join("bdsctl/assets").join(name)

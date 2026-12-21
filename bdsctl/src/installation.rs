@@ -389,6 +389,7 @@ pub fn upgrade(path: &Path, commit: &str) -> Result<()> {
     let machine = Native::new()?;
     let _lock = util::Lock::acquire(Path::new("/run/bdsctl-deploy.lock"), 0)?;
     admin::ensure_available(&config)?;
+    crate::network::preflight(&config)?;
     crate::operations::ensure_no_interruption(&config)?;
     let current = crate::releases::current(&config)?;
     util::reserve(

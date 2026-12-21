@@ -5,7 +5,7 @@ mod network_config;
 mod real;
 pub fn linux(binary: &std::path::Path, fixtures: &std::path::Path) -> anyhow::Result<()> {
     linux::run(binary, fixtures)?;
-    network::run_all()
+    network::run_all(binary)
 }
 pub fn real_bds(binary: &std::path::Path, archive: Option<&std::path::Path>) -> anyhow::Result<()> {
     real::run(binary, archive)

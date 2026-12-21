@@ -18,7 +18,7 @@ sudo target/debug/xtask test-linux target/x86_64-unknown-linux-musl/release/bdsc
 sudo target/debug/xtask test-bds target/x86_64-unknown-linux-musl/release/bdsctl
 ```
 
-監督の準備・起動・正常停止、待機中のPSS/CPUと定期起床の不在、保守・排他・バックアップ、更新失敗の巻き戻し、失敗版の抑止、中断復旧、初回配置、災害復元アーカイブ、Discordの認可と受付制限を検証します。IPBAN・IP履歴・UFW再読込・rsyslogの試験もRustの同じ入口から実行します。
+監督の準備・起動・正常停止、待機中のPSS/CPUと定期起床の不在、保守・排他・バックアップ、更新失敗の巻き戻し、失敗版の抑止、中断復旧、初回配置、災害復元アーカイブ、Discordの認可と受付制限を検証します。IPBAN・IP履歴・UFW再読込・rsyslogの試験もRustの同じ入口から実行します。通信設定チェックは実際のnftablesの出力を照合し、規則を変更しないことと、不正なUDP対応付けを拒否することを独立ネットワーク内で検証します。
 
 `xtask/examples/`の模擬BDSと版取得adapterは試験専用です。生成物はworkspaceの`target/debug/examples/`へ置き、本番へ配布しません。
 

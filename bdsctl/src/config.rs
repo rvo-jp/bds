@@ -305,7 +305,9 @@ pub fn properties(path: &Path) -> Result<std::collections::BTreeMap<String, Stri
     Ok(m)
 }
 pub fn port(c: &Config) -> Result<u16> {
-    let p = properties(&c.data().join("server.properties"))?;
+    port_from(&properties(&c.data().join("server.properties"))?)
+}
+pub(crate) fn port_from(p: &std::collections::BTreeMap<String, String>) -> Result<u16> {
     ensure!(
         p.get("transport")
             .map(String::as_str)
