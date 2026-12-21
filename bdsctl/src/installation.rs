@@ -1,5 +1,13 @@
 //! One-shot native installation and upgrade. No development tools on the server.
-use crate::{admin, bundle::Bundle, config::Config, signals::Signals, state::Record, util};
+use crate::{
+    admin,
+    bundle::Bundle,
+    config::Config,
+    signals::Signals,
+    state::Record,
+    systemd::{self, Observe, StopTarget},
+    util,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -32,7 +40,7 @@ impl Layout {
     }
 }
 
-trait Machine {
+trait Machine: Observe {
     fn output(&self, program: &str, args: &[&str]) -> Result<String>;
     fn prepare(&self, config: &Config) -> Result<()>;
     fn checkpoint(&self) -> Result<()>;
@@ -77,6 +85,14 @@ impl Native {
         })
     }
 }
+impl Observe for Native {
+    fn property(&self, unit: &str, key: &str) -> Result<String> {
+        systemd::Native::with_signals(&self.signals.borrow()).property(unit, key)
+    }
+    fn cgroup_empty(&self, group: &str) -> Result<bool> {
+        systemd::Native::default().cgroup_empty(group)
+    }
+}
 impl Machine for Native {
     fn output(&self, program: &str, args: &[&str]) -> Result<String> {
         let mut command = Command::new(program);
@@ -84,14 +100,8 @@ impl Machine for Native {
         self.signals.borrow().configure_child(&mut command);
         let result = command.output()?;
         let stdout = String::from_utf8(result.stdout)?;
-        // systemctl may return failure for a missing unit even when LoadState is available.
-        let absent = args.len() == 5
-            && program == "systemctl"
-            && args[0] == "show"
-            && args[2..] == ["--property", "LoadState", "--value"]
-            && stdout.trim() == "not-found";
         ensure!(
-            result.status.success() || absent,
+            result.status.success(),
             "{program}が失敗しました: {}",
             String::from_utf8_lossy(&result.stderr)
         );
@@ -160,35 +170,6 @@ impl Machine for Native {
     }
 }
 
-fn prop(machine: &impl Machine, unit: &str, key: &str) -> Result<String> {
-    machine.output("systemctl", &["show", unit, "--property", key, "--value"])
-}
-fn stopped(machine: &impl Machine, unit: &str) -> Result<()> {
-    if prop(machine, unit, "LoadState")? == "not-found" {
-        return Ok(());
-    }
-    let state = prop(machine, unit, "ActiveState")?;
-    ensure!(
-        matches!(state.as_str(), "inactive" | "failed"),
-        "{unit}を停止してから実行してください: {state}"
-    );
-    let pid = prop(machine, unit, "MainPID")?;
-    ensure!(
-        pid.is_empty() || pid == "0",
-        "{unit}にプロセスが残っています"
-    );
-    let group = prop(machine, unit, "ControlGroup")?;
-    if !group.is_empty() {
-        let processes = PathBuf::from(format!("/sys/fs/cgroup{group}/cgroup.procs"));
-        if processes.exists() {
-            ensure!(
-                fs::read_to_string(processes)?.trim().is_empty(),
-                "{unit}に子プロセスが残っています"
-            );
-        }
-    }
-    Ok(())
-}
 fn service_names(config: &Config) -> Vec<String> {
     std::iter::once(config.server.unit.clone())
         .chain(crate::setup::job_units())
@@ -304,7 +285,7 @@ pub fn install(path: &Path, commit: &str) -> Result<()> {
     let _lock = util::Lock::acquire(Path::new("/run/bdsctl-deploy.lock"), 0)?;
     let plan = Plan::new(&bundle, &config, &layout, &machine)?;
     for unit in service_names(&config) {
-        stopped(&machine, &unit)?;
+        systemd::ensure_stopped(&machine, &unit, StopTarget::Installation)?;
     }
     plan.install(&config, &machine)?;
     println!("設置完了。サービスの起動・有効化は行っていません。");
@@ -347,11 +328,11 @@ fn upgrade_with(
     );
     let plan = Plan::new(bundle, config, layout, machine)?;
     for unit in crate::setup::job_units() {
-        stopped(machine, &unit)?;
+        systemd::ensure_stopped(machine, &unit, StopTarget::Installation)?;
     }
     let mut services = BTreeMap::new();
     for unit in crate::setup::background_units() {
-        let state = prop(machine, &unit, "ActiveState")?;
+        let state = machine.property(&unit, "ActiveState")?;
         ensure!(
             matches!(state.as_str(), "active" | "inactive" | "failed"),
             "{unit}は起動・停止の途中です"
@@ -380,7 +361,7 @@ fn upgrade_with(
     record.phase = "installing".into();
     DEPLOYMENT.save(config, &record)?;
     for unit in service_names(config) {
-        stopped(machine, &unit)?;
+        systemd::ensure_stopped(machine, &unit, StopTarget::Installation)?;
     }
     plan.install(config, machine)?;
     record.phase = "resuming-services".into();
@@ -413,6 +394,24 @@ mod tests {
         commands: RefCell<Vec<Vec<String>>>,
         states: RefCell<BTreeMap<String, String>>,
     }
+    impl Observe for Fake {
+        fn property(&self, unit: &str, key: &str) -> Result<String> {
+            Ok(match key {
+                "LoadState" => "loaded".into(),
+                "MainPID" => "0".into(),
+                "ActiveState" => self
+                    .states
+                    .borrow()
+                    .get(unit)
+                    .cloned()
+                    .unwrap_or("inactive".into()),
+                _ => String::new(),
+            })
+        }
+        fn cgroup_empty(&self, _: &str) -> Result<bool> {
+            Ok(true)
+        }
+    }
     impl Machine for Fake {
         fn output(&self, _: &str, args: &[&str]) -> Result<String> {
             self.commands
@@ -420,19 +419,6 @@ mod tests {
                 .push(args.iter().map(|s| s.to_string()).collect());
             if args == ["daemon-reload"] && self.fail_reload.replace(false) {
                 anyhow::bail!("injected reload failure");
-            }
-            if args.first() == Some(&"show") {
-                return Ok(match args[3] {
-                    "LoadState" => "loaded".into(),
-                    "MainPID" => "0".into(),
-                    "ActiveState" => self
-                        .states
-                        .borrow()
-                        .get(args[1])
-                        .cloned()
-                        .unwrap_or("inactive".into()),
-                    _ => String::new(),
-                });
             }
             if matches!(args.first(), Some(&"start" | &"stop")) {
                 for unit in &args[1..] {

@@ -3,11 +3,15 @@ use super::{
     placement::ensure_placement_complete,
     state::{ProcessOwner, REBOOT_PENDING, START_PERMIT, ensure_ready},
 };
-use crate::{config::Config, supervisor, util};
+use crate::{
+    config::Config,
+    supervisor,
+    systemd::{self, StopTarget},
+    util,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
-    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -21,26 +25,7 @@ pub fn active(c: &Config) -> Result<bool> {
 }
 
 pub fn ensure_stopped(c: &Config) -> Result<()> {
-    let state = util::prop(&c.server.unit, "ActiveState")?;
-    ensure!(
-        matches!(state.as_str(), "inactive" | "failed"),
-        "BDSの完全停止を確認できません: {state}"
-    );
-    ensure!(
-        util::prop(&c.server.unit, "MainPID")? == "0",
-        "BDSのプロセスが残っています"
-    );
-    let cg = util::prop(&c.server.unit, "ControlGroup")?;
-    if !cg.is_empty() {
-        let p = PathBuf::from(format!("/sys/fs/cgroup{cg}/cgroup.procs"));
-        if p.exists() {
-            ensure!(
-                fs::read_to_string(p)?.trim().is_empty(),
-                "BDSの子プロセスが残っています"
-            );
-        }
-    }
-    Ok(())
+    systemd::ensure_stopped(&systemd::Native::default(), &c.server.unit, StopTarget::Bds)
 }
 
 /// Inactivity alone is insufficient: require a normal save/exit from this OS boot.

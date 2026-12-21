@@ -131,12 +131,8 @@ pub fn systemctl(args: &[&str]) -> Result<()> {
     run("systemctl", args)
 }
 pub fn prop(unit: &str, key: &str) -> Result<String> {
-    let o = Command::new("systemctl")
-        .env("TZ", "Asia/Tokyo")
-        .args(["show", unit, &format!("--property={key}"), "--value"])
-        .output()?;
-    ensure!(o.status.success(), "サービス情報を取得できません");
-    Ok(String::from_utf8(o.stdout)?.trim().into())
+    use crate::systemd::Observe;
+    crate::systemd::Native::default().property(unit, key)
 }
 pub fn boot() -> String {
     fs::read_to_string("/proc/sys/kernel/random/boot_id")
